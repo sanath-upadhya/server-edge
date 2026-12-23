@@ -1,0 +1,14 @@
+# Churn of Ages (repo sanath-upadhya/churn-of-ages, Compose project "churn" in /opt/churn). Its
+# web container (nginx) is published on 127.0.0.1:3200 only (CHURN_PORT in /etc/churn/churn.env).
+churn.sanathupadhya.com {
+	header Strict-Transport-Security "max-age=31536000"
+	encode zstd gzip
+
+	# Caddy puts the player's address in X-Forwarded-For; nginx trusts it from here (web/nginx.conf
+	# in the Churn of Ages repo).
+	reverse_proxy 127.0.0.1:3200 {
+		# A reload (for any site's change) would otherwise cut every live socket (/api/ws) at once.
+		# Open sockets get up to 5 minutes on the old config instead; browsers reconnect anyway.
+		stream_close_delay 5m
+	}
+}

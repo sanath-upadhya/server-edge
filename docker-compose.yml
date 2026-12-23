@@ -1,0 +1,51 @@
+# Caddy (HTTPS) on ports 80 and 443, in front of every site on the server (caddy/Caddyfile).
+#
+#   ./scripts/deploy.sh        after a change: git pull, check the config, start or reload Caddy
+#   docker compose logs caddy  certificates obtained or renewed, errors
+#
+# It runs on the host's network rather than Docker's, so it sees visitors' real addresses (also
+# over IPv6, which Docker's port publishing would replace with its gateway's) and ufw applies.
+# The apps it forwards to publish their ports on 127.0.0.1 only, so no shared Docker network is
+# needed.
+#
+# Settings read from the environment (all optional):
+#
+#   PERSONAL_SITE_DIR   checkout of sanath-upadhya/personal-website, whose public/ folder is served
+#                       at sanathupadhya.com (default /opt/personal-website)
+#   CADDY_DATA_VOLUME   the Docker volume with the certificates and the ACME account (default
+#                       holdem_caddy-data, the volume the Hold'em app's Caddy used, so no new
+#                       certificates are requested). Never delete it: Let's Encrypt allows only
+#                       5 certificates per name per week.
+
+name: server-edge
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    network_mode: host
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 128m
+    volumes:
+      # The folder, not the file: a file mount would keep the old file after a git pull.
+      - ./caddy:/etc/caddy:ro
+      # The personal site's files (caddy/sites/personal-site.caddy).
+      - ${PERSONAL_SITE_DIR:-/opt/personal-website}/public:/srv/personal-website:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  # Certificates and the ACME account. Created by the Hold'em app's Compose project before Caddy
+  # moved here, so it's external: `docker compose down -v` here never deletes it.
+  caddy-data:
+    external: true
+    name: ${CADDY_DATA_VOLUME:-holdem_caddy-data}
+  # Caddy's own state (the admin socket, its last config). Safe to lose.
+  caddy-config:

@@ -1,0 +1,18 @@
+# Caddy (HTTPS) for every site on the server. One file per site in sites/, all imported here.
+#
+# Caddy gets a Let's Encrypt certificate for each site name by itself, keeps it in the caddy-data
+# volume and renews it about 30 days before it expires. Plain HTTP on port 80 answers Let's
+# Encrypt's checks and sends everything else to HTTPS.
+#
+# Caddy runs on the host's network (docker-compose.yml), so it sees each visitor's real address,
+# also over IPv6, and reaches the apps on 127.0.0.1. ufw decides who reaches ports 80 and 443.
+#
+# DNS for every name must point straight at the server (Cloudflare "DNS only", grey cloud).
+#
+# After a change: scripts/deploy.sh (git pull, check, reload). A reload keeps open connections.
+{
+	# The admin API only on a socket inside the container (it's used for reloads), never on a port.
+	admin unix//config/admin.sock
+}
+
+import /etc/caddy/sites/*.caddy

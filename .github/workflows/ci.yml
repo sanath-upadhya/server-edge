@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  caddy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose file
+        run: docker compose config --quiet
+
+      - name: Config loads
+        # The same check scripts/deploy.sh runs before a reload.
+        run: |
+          image=$(docker compose config --images)
+          docker run --rm -v "$PWD/caddy:/etc/caddy:ro" "$image" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: Config is formatted
+        run: |
+          image=$(docker compose config --images)
+          status=0
+          for f in caddy/Caddyfile caddy/sites/*.caddy; do
+            if ! docker run --rm -i "$image" caddy fmt - < "$f" | diff -u "$f" -; then
+              echo "::error file=$f::Not formatted: run caddy fmt --overwrite $f"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Sites answer
+        # Caddy with this config and internal certificates, in front of stand-ins for the apps.
+        run: ./scripts/smoke-test.sh
