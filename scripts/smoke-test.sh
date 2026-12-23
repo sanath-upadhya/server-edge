@@ -1,10 +1,11 @@
 #!/bin/bash
 # Starts Caddy with this repository's site files, in front of stand-ins for the apps, and checks
 # that every name answers as it should. CI runs it; it also runs anywhere with Docker and free
-# ports 80, 443, 3000 and 3200 (not on the server, where those are taken).
+# ports 18080, 18443, 3000 and 3200 (not on the server, where 3000 and 3200 are the apps').
 #
 # Same site files as production, but with Caddy's own internal certificates instead of Let's
-# Encrypt's (local_certs), so nothing is asked of Let's Encrypt.
+# Encrypt's (local_certs), so nothing is asked of Let's Encrypt, and on ports 18080 and 18443
+# instead of 80 and 443 (GitHub's runners already use 443).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -35,6 +36,8 @@ echo "%PDF-1.4" > "$work/site/resume.pdf"
 cat > "$work/Caddyfile" <<'CADDY'
 {
 	admin off
+	http_port 18080
+	https_port 18443
 	local_certs
 	skip_install_trust
 }
@@ -62,8 +65,8 @@ check() {
 get() { # host path [curl options]
   local host=$1 path=$2
   shift 2
-  curl -sk --noproxy "*" --max-time 10 --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" "$@" \
-    "https://$host$path" 2>&1 || true
+  curl -sk --noproxy "*" --max-time 10 --resolve "$host:18443:127.0.0.1" "$@" \
+    "https://$host:18443$path" 2>&1 || true
 }
 
 # Wait until Caddy answers (internal certificates are made on the first request).
@@ -88,9 +91,9 @@ if grep -qi '^x-robots-tag' <<< "$(get sanathupadhya.com / -I)"; then
 fi
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
   "$(get www.sanathupadhya.com '/about?x=1' -I | tr '[:upper:]' '[:lower:]')"
-check "http: redirects to https" "location: https://poker.sanathupadhya.com/" \
-  "$(curl -s --noproxy "*" --max-time 10 --resolve poker.sanathupadhya.com:80:127.0.0.1 -I \
-    http://poker.sanathupadhya.com/ | tr '[:upper:]' '[:lower:]')"
+check "http: redirects to https" "location: https://poker.sanathupadhya.com" \
+  "$(curl -s --noproxy "*" --max-time 10 --resolve poker.sanathupadhya.com:18080:127.0.0.1 -I \
+    http://poker.sanathupadhya.com:18080/ | tr '[:upper:]' '[:lower:]')"
 
 if [ "$fail" != 0 ]; then
   echo "Caddy's log:"
