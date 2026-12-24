@@ -138,6 +138,8 @@ curl -sI http://poker.sanathupadhya.com         # 308 to https://
 curl -sI https://churn.sanathupadhya.com        # 200
 curl -sI https://sanathupadhya.com              # 200
 curl -sI https://www.sanathupadhya.com          # 308 to https://sanathupadhya.com/
+curl -s https://sanathupadhya.com/status/poker  # {"status":"up"}: the Live dot on the Hold'em card
+curl -s https://sanathupadhya.com/status/churn  # {"status":"up"}: the same for Churn of Ages
 ```
 
 On the server: `cd /opt/server-edge && docker compose logs --tail 50 caddy` (certificates obtained or
