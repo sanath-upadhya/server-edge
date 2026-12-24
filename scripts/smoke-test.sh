@@ -34,6 +34,7 @@ done
 mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
+echo "page not found" > "$work/site/404.html"
 
 cat > "$work/Caddyfile" <<'CADDY'
 {
@@ -91,6 +92,10 @@ if grep -qi '^x-robots-tag' <<< "$(get sanathupadhya.com / -I)"; then
   echo "FAIL  personal site: the page itself has X-Robots-Tag"
   fail=1
 fi
+check "personal site: missing page gets the 404 page" "page not found" \
+  "$(get sanathupadhya.com /no/such/page)"
+check "personal site: missing page has status 404" "404" \
+  "$(get sanathupadhya.com /no/such/page -o /dev/null -w '%{http_code}')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
   "$(get www.sanathupadhya.com '/about?x=1' -I | tr '[:upper:]' '[:lower:]')"
 check "http: redirects to https" "location: https://poker.sanathupadhya.com" \

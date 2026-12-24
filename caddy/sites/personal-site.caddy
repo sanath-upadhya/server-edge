@@ -11,6 +11,14 @@ sanathupadhya.com {
 	header @pdf X-Robots-Tag "noindex"
 	encode zstd gzip
 	file_server
+
+	# An address that isn't a file gets the site's own not-found page (public/404.html in the
+	# personal-website repo), still with a 404 status. If that file is missing, Caddy answers
+	# with a plain 404 as before.
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
 }
 
 www.sanathupadhya.com {
