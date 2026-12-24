@@ -34,6 +34,7 @@ done
 mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
+echo "page not found" > "$work/site/404.html"
 
 cat > "$work/Caddyfile" <<'CADDY'
 {
@@ -84,6 +85,10 @@ check "churn: forwards to the app on 3200" "stand-in churn" "$(get churn.sanathu
 check "churn: HSTS" "strict-transport-security: max-age=31536000" \
   "$(get churn.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "personal site: files" "personal site" "$(get sanathupadhya.com /)"
+check "personal site: missing page gets the 404 page" "page not found" \
+  "$(get sanathupadhya.com /no/such/page)"
+check "personal site: missing page has status 404" "404" \
+  "$(get sanathupadhya.com /no/such/page -o /dev/null -w '%{http_code}')"
 check "personal site: PDFs not indexed" "x-robots-tag: noindex" \
   "$(get sanathupadhya.com /resume.pdf -I | tr '[:upper:]' '[:lower:]')"
 check "personal site: pages indexed" "200" "$(get sanathupadhya.com / -I | head -1)"
