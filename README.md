@@ -21,6 +21,9 @@ connections.
 | `caddy/sites/*.caddy` | One file per site |
 | `scripts/deploy.sh` | On the server: pull, check, start or reload |
 | `scripts/smoke-test.sh` | CI: runs Caddy with these site files in front of stand-ins and checks every name |
+| `scripts/auto-deploy.sh` | On the server, every minute: deploys new merges to main of the personal site and of this repository ([Deploy on merge](#deploy-on-merge)) |
+| `scripts/auto-deploy-test.sh` | CI: checks `auto-deploy.sh` against local stand-ins for GitHub and the server |
+| `systemd/` | The timer and service that run `auto-deploy.sh` |
 
 Caddy runs on the host's network, so it sees visitors' real addresses (also over IPv6) and ufw
 decides who reaches ports 80 and 443. The apps publish their ports on `127.0.0.1` only, so Caddy
@@ -34,23 +37,88 @@ deletes it. Never delete it: Let's Encrypt allows only 5 certificates per name p
 
 1. Edit or add a file in `caddy/sites/` on a branch and open a pull request. CI checks that Caddy
    loads the config, that it's formatted (`caddy fmt`), and that every name answers as expected.
-2. Merge it.
-3. On the server, as root:
+2. Merge it. Within about a minute the server runs `scripts/deploy.sh` by itself
+   ([Deploy on merge](#deploy-on-merge)).
+
+   `deploy.sh` pulls `main`, checks the config in a one-off container (a config Caddy can't load
+   stops here and the running Caddy keeps the old one), starts Caddy if it isn't running, and
+   reloads it. To run it by hand instead, as root on the server:
 
    ```bash
    cd /opt/server-edge && ./scripts/deploy.sh
    ```
-
-   It pulls `main`, checks the config in a one-off container (a config Caddy can't load stops here
-   and the running Caddy keeps the old one), starts Caddy if it isn't running, and reloads it.
 
 A new name also needs a DNS record pointing straight at the server (Cloudflare **DNS only**, grey
 cloud) before Caddy can get its certificate; until then Caddy keeps retrying and the other sites
 are unaffected. A new app publishes its port on `127.0.0.1` only (never `0.0.0.0`: Docker's
 published ports skip ufw), and its site file forwards there.
 
-Publishing a change to the personal site itself needs no reload: `git pull` in
-`/opt/personal-website` is enough.
+Publishing a change to the personal site itself needs no reload: merging to its `main` is enough,
+and the server pulls it within about a minute.
+
+## Deploy on merge
+
+A merge to `main` goes live by itself, within about a minute, in two repositories:
+
+| Repository | What happens on the server |
+|---|---|
+| `personal-website` | `/opt/personal-website` is fast-forwarded to `main`; Caddy serves the new files at once |
+| `server-edge` (this one) | `scripts/deploy.sh` runs: pull, check the config, reload Caddy |
+
+The Hold'em app and Churn of Ages aren't part of this; they deploy their tagged releases as before.
+
+**How.** A systemd timer on the server (`systemd/server-edge-deploy.timer`) runs
+`scripts/auto-deploy.sh` as root a minute after boot and then a minute after each run ends. It
+fetches `main` of both repositories and deploys what's new, the personal site first (so a Caddy
+change that needs a new page finds it). It's the same pattern as the Hold'em app's
+`holdem-deploy.timer`: the server only reads from GitHub, so GitHub holds no SSH key or other secret
+for the server, no deploy user exists, and no port is opened. Whoever can merge to `main` can
+publish, as before, and nobody else can.
+
+**When a deploy fails.** A commit that doesn't deploy (Caddy can't load the config, local changes in
+a checkout, a `main` that was force-pushed) is logged once and not tried again, and the site keeps
+what it had. The next merge is tried as usual, so the fix is another pull request. Don't leave a
+failed Caddy config for long: the checkout already holds it, and Caddy would read it on its next
+restart (CI's checks on the pull request make this rare).
+
+```bash
+journalctl -u server-edge-deploy -n 50     # what it deployed, and any failure (look for "NOT deployed")
+systemctl list-timers server-edge-deploy   # when it runs next
+systemctl start server-edge-deploy         # deploy now instead of within the minute
+touch /var/lib/server-edge-deploy/paused   # stop deploying merges; rm the file to go on
+```
+
+**Setting it up, once,** as root on the server, after the pull request that adds it is merged:
+
+1. Check that both checkouts are on `main` with no local changes (each should say
+   `On branch main` and `nothing to commit`):
+
+   ```bash
+   git -C /opt/personal-website status
+   git -C /opt/server-edge status
+   ```
+
+2. Pull this repository by hand one last time, which brings the timer and the script:
+
+   ```bash
+   cd /opt/server-edge && ./scripts/deploy.sh
+   ```
+
+3. Install and start the timer, then run it once and look at what it did:
+
+   ```bash
+   cp systemd/server-edge-deploy.service systemd/server-edge-deploy.timer /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now server-edge-deploy.timer
+   systemctl start server-edge-deploy && journalctl -u server-edge-deploy -n 20
+   ```
+
+   No output means nothing was waiting to deploy. The first run takes the commit that's checked
+   out in `/opt/server-edge` as the one Caddy has loaded.
+
+If a later change edits the files in `systemd/`, copy them again and run `systemctl daemon-reload`.
+To turn it off: `systemctl disable --now server-edge-deploy.timer`.
+
+To test the script without a server: `./scripts/auto-deploy-test.sh` (CI runs it too).
 
 ## A shell that ran `holdem`
 
