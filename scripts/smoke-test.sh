@@ -96,6 +96,22 @@ if grep -qi '^x-robots-tag' <<< "$(get sanathupadhya.com / -I)"; then
   echo "FAIL  personal site: the page itself has X-Robots-Tag"
   fail=1
 fi
+site_headers=$(get sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')
+for h in "content-security-policy: default-src 'self'" "x-frame-options: deny" \
+  "x-content-type-options: nosniff" "referrer-policy: strict-origin-when-cross-origin" \
+  "permissions-policy: camera=()"; do
+  check "personal site: ${h%%:*}" "$h" "$site_headers"
+done
+check "personal site: protections on a missing page too" "x-content-type-options: nosniff" \
+  "$(get sanathupadhya.com /no-such-page -I | tr '[:upper:]' '[:lower:]')"
+pdf_headers=$(get sanathupadhya.com /resume.pdf -I | tr '[:upper:]' '[:lower:]')
+check "personal site: PDFs get nosniff" "x-content-type-options: nosniff" "$pdf_headers"
+if grep -q '^content-security-policy' <<< "$pdf_headers"; then
+  echo "FAIL  personal site: PDFs have a Content-Security-Policy (it can upset PDF viewers)"
+  fail=1
+fi
+check "www: HSTS and protections" "x-content-type-options: nosniff" \
+  "$(get www.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
   "$(get www.sanathupadhya.com '/about?x=1' -I | tr '[:upper:]' '[:lower:]')"
 check "http: redirects to https" "location: https://poker.sanathupadhya.com" \
