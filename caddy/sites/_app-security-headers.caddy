@@ -1,0 +1,26 @@
+# Browser protections for the two apps, Hold'em (poker.caddy) and Churn of Ages (churn.caddy).
+# Only a snippet, no site: each app's site file imports it. The file name starts with "_" so the
+# Caddyfile's import of sites/*.caddy reads it before the files that use it.
+#
+# Each app already sends its own Content-Security-Policy, X-Frame-Options, X-Content-Type-Options
+# and Referrer-Policy from its nginx (frontend/nginx.conf in the Hold'em repo, web/nginx.conf in
+# the Churn of Ages repo). Those stay the app's: only the app's code knows what its pages load (the
+# game socket, Google Fonts for Churn, Phaser's data: and blob: images), so its policy changes with
+# it. Caddy sends no policy of its own, because a browser enforces every policy it gets, and a
+# second one here would block whatever the app adds next.
+#
+# Every header below is a default: "?" means Caddy adds it only when the app's answer doesn't have
+# it, and the app's own value always wins, so nothing is ever sent twice. Today that adds
+# Permissions-Policy, which neither app sends; the other three are a safety net in case an app's
+# nginx stops sending one. (Caddy's own error when an app is down, a bare 502, gets only HSTS.)
+#
+# Permissions-Policy turns off features the apps never use. It leaves clipboard and sharing alone
+# (the Hold'em invite buttons use both), and fullscreen and sound.
+(app_security_headers) {
+	header {
+		?X-Content-Type-Options "nosniff"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		?X-Frame-Options "DENY"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()"
+	}
+}
