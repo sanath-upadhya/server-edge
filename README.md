@@ -18,7 +18,7 @@ connections.
 |---|---|
 | `docker-compose.yml` | The `caddy` service: host network, 128 MB, certificates in the `holdem_caddy-data` volume |
 | `caddy/Caddyfile` | Global settings (admin API on a socket only) and `import` of every site file |
-| `caddy/sites/*.caddy` | One file per site |
+| `caddy/sites/*.caddy` | One file per site, plus `_app-security-headers.caddy`: the browser protections the two apps share |
 | `scripts/deploy.sh` | On the server: pull, check, start or reload |
 | `scripts/smoke-test.sh` | CI: runs Caddy with these site files in front of stand-ins and checks every name |
 | `scripts/auto-deploy.sh` | On the server, every minute: deploys new merges to main of the personal site and of this repository ([Deploy on merge](#deploy-on-merge)) |

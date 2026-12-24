@@ -2,6 +2,8 @@
 # web container (nginx) is published on 127.0.0.1:3200 only (CHURN_PORT in /etc/churn/churn.env).
 churn.sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
+	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
+	import app_security_headers
 	encode zstd gzip
 
 	# Caddy puts the player's address in X-Forwarded-For; nginx trusts it from here (web/nginx.conf

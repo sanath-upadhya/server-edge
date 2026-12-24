@@ -4,6 +4,8 @@ poker.sanathupadhya.com {
 	# Browsers that have seen the site once use only HTTPS for a year. Not includeSubDomains:
 	# other names under the domain may still be plain HTTP.
 	header Strict-Transport-Security "max-age=31536000"
+	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
+	import app_security_headers
 
 	# Caddy sets X-Forwarded-For to the player's address alone (it trusts no proxy in front of it,
 	# so whatever the browser sent in that header is dropped), and X-Forwarded-Proto to https.
