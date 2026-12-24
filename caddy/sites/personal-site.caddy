@@ -1,8 +1,32 @@
 # The personal site (repo sanath-upadhya/personal-website): static files only, from the public/
 # folder of its checkout in /opt/personal-website, mounted at /srv/personal-website
 # (PERSONAL_SITE_DIR in docker-compose.yml). A `git pull` there publishes a change; no reload needed.
+
+# Browser protections (the headers securityheaders.com checks), for both names below.
+#
+# The page's script and styles are inline in its HTML (and the script sets style="" attributes),
+# so the policy allows inline script and styles. Hashes of the script would be stricter, but the
+# site goes live with a `git pull` and no change here, so any edit to the script would break the
+# page until this file caught up. Everything else is from this site only: no other site's
+# scripts, styles, fonts or images can load, and nothing can frame the page.
+(personal_site_security_headers) {
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()"
+	}
+	# Not on PDFs: a browser shows a PDF in its own built-in viewer, and a page policy on the PDF
+	# itself can get in that viewer's way.
+	@not_pdf not path *.pdf
+	header @not_pdf {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+		X-Frame-Options "DENY"
+	}
+}
+
 sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
+	import personal_site_security_headers
 	root * /srv/personal-website
 	# Keep PDFs (the resume, which has a phone number) out of search results. This needs the
 	# header, not a robots.txt rule: a file robots.txt blocks is never fetched, so search engines
@@ -14,5 +38,7 @@ sanathupadhya.com {
 }
 
 www.sanathupadhya.com {
+	header Strict-Transport-Security "max-age=31536000"
+	import personal_site_security_headers
 	redir https://sanathupadhya.com{uri} permanent
 }
