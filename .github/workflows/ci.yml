@@ -14,6 +14,10 @@ jobs:
       - name: Compose file
         run: docker compose config --quiet
 
+      - name: Build Caddy
+        # Caddy with the rate limit plugin (image/Dockerfile), as the server builds it.
+        run: docker compose build caddy
+
       - name: Config loads
         # The same check scripts/deploy.sh runs before a reload.
         run: |

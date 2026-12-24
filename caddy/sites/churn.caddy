@@ -4,6 +4,9 @@ churn.sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
 	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
 	import app_security_headers
+	# Per-visitor limits, and the 429 answer over them (_rate-limits.caddy). The socket, /api/ws,
+	# is under /api/ already.
+	import app_rate_limits churn /api/ws 400
 	encode zstd gzip
 
 	# Caddy puts the player's address in X-Forwarded-For; nginx trusts it from here (web/nginx.conf

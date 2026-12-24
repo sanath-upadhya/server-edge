@@ -16,9 +16,10 @@ connections.
 
 | Path | What |
 |---|---|
-| `docker-compose.yml` | The `caddy` service: host network, 128 MB, certificates in the `holdem_caddy-data` volume |
+| `docker-compose.yml` | The `caddy` service: host network, 256 MB, certificates in the `holdem_caddy-data` volume |
+| `image/Dockerfile` | Caddy with the rate limit plugin, built on the server ([Rate limits](#rate-limits)) |
 | `caddy/Caddyfile` | Global settings (admin API on a socket only) and `import` of every site file |
-| `caddy/sites/*.caddy` | One file per site, plus `_app-security-headers.caddy`: the browser protections the two apps share |
+| `caddy/sites/*.caddy` | One file per site, plus `_app-security-headers.caddy` (the browser protections the two apps share) and `_rate-limits.caddy` (per-visitor limits) |
 | `scripts/deploy.sh` | On the server: pull, check, start or reload |
 | `scripts/smoke-test.sh` | CI: runs Caddy with these site files in front of stand-ins and checks every name |
 | `scripts/auto-deploy.sh` | On the server, every minute: deploys new merges to main of the personal site and of this repository ([Deploy on merge](#deploy-on-merge)) |
@@ -34,6 +35,32 @@ reaches them there, and no shared Docker network is needed.
 The certificates and the ACME account stay in the Docker volume `holdem_caddy-data`, made by the
 Hold'em app's Compose project before Caddy moved here. It's declared `external`, so nothing here
 deletes it. Never delete it: Let's Encrypt allows only 5 certificates per name per week.
+
+## Rate limits
+
+Every site has per-visitor limits, so one address can't flood the server: a visitor over a limit
+gets `429 Too Many Requests` with a `Retry-After` header, and the request never reaches the app.
+The numbers, why each one is what it is, and how to change one are in
+`caddy/sites/_rate-limits.caddy`. In short, per visitor:
+
+| Where | Limit |
+|---|---|
+| Hold'em and Churn: sign-up and password-reset code emails | 6 per 10 minutes |
+| Hold'em and Churn: `/api/*` and the game socket | 100 per 5 seconds |
+| Churn's pages and files | 400 per 5 seconds |
+| Hold'em's pages and files | 200 per 5 seconds |
+| `sanathupadhya.com/api/contact` | 10 per minute |
+| `sanathupadhya.com/status/*` | 30 per minute |
+| The rest of `sanathupadhya.com` | 200 per 5 seconds |
+
+Stock Caddy has no rate limiter, so `image/Dockerfile` builds Caddy with the
+[caddy-ratelimit](https://github.com/mholt/caddy-ratelimit) plugin, on the server: Compose builds
+it on every `up` or `run` (`pull_policy: build`), which takes a second from Docker's cache. After a
+change to `image/Dockerfile` (or after the cache is cleared), the next deploy compiles it first: a
+minute or two and about 500 MB of memory, then Caddy is recreated with the new image (a few seconds
+without HTTPS). If the build fails, the deploy stops before Caddy is touched.
+
+Who hits a limit, on the server: `docker compose logs caddy | grep "rate limit exceeded"`.
 
 ## Changing a site, or adding one
 

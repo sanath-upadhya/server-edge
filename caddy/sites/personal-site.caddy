@@ -60,6 +60,8 @@
 sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
 	import personal_site_security_headers
+	# Per-visitor limits (_rate-limits.caddy); the answer over them is handle_errors 429 below.
+	import personal_site_rate_limits
 	root * /srv/personal-website
 	# Keep PDFs (the resume, which has a phone number) out of search results. This needs the
 	# header, not a robots.txt rule: a file robots.txt blocks is never fetched, so search engines
@@ -102,6 +104,31 @@ sanathupadhya.com {
 	handle_errors 404 {
 		rewrite * /404.html
 		file_server
+	}
+
+	# Over a rate limit (_rate-limits.caddy), with the Retry-After header already set. The contact
+	# form's script gets the same "slow-down" answer the sender gives, so it shows its usual "You've
+	# sent a few messages in a short time" note; a browser without the script goes to the "not
+	# sent" page. The status dots read anything but a 200 as "couldn't check", never as down.
+	# Anything else gets a line of text.
+	handle_errors 429 {
+		header Cache-Control no-store
+		@contact_json {
+			path /api/contact
+			header Accept *application/json*
+		}
+		handle @contact_json {
+			header Content-Type application/json
+			respond `{"status":"slow-down"}` 429
+		}
+		@contact path /api/contact
+		handle @contact {
+			header Location /contact/not-sent/
+			respond 303
+		}
+		handle {
+			import too_many_requests_text
+		}
 	}
 
 	# An app that can't be reached at all (stopped, or slower than the timeouts above): still a
