@@ -5,7 +5,7 @@
 #
 # Where the numbers come from: the Hold'em app's Alloy checks both apps' public addresses every
 # 30 seconds from the server itself (blackbox probes "site", which is Hold'em, and "churn") and
-# keeps the answers in its VictoriaMetrics, on 127.0.0.1:8428. That keeps only 30 days, so each run
+# keeps the answers in its VictoriaMetrics (container victoriametrics, port 8428, not published). That keeps only 30 days, so each run
 # reads the last 28 days from it, counts per app and per day (UTC) how many checks ran and how many
 # passed, and keeps those counts here, for 90 days. Nothing about visitors is read or kept.
 #
@@ -21,12 +21,12 @@
 #
 #   systemctl start server-edge-uptime    count now instead of at the next hour
 #
-# Settings read from the environment (all optional, for tests): UPTIME_VM_URL (default
-# http://127.0.0.1:8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
+# Settings read from the environment (all optional, for tests): UPTIME_VM_URL (default: the
+# address of the Hold'em app's victoriametrics container, from Docker; UPTIME_VM_PROJECT names
+# its Compose project, default holdem, and UPTIME_VM_PORT its port, default 8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
 # to count up to, in Unix seconds; default now).
 set -euo pipefail
 
-VM=${UPTIME_VM_URL:-http://127.0.0.1:8428}
 STATE=${UPTIME_STATE:-/var/lib/server-edge-uptime}
 NOW=${UPTIME_NOW:-$(date -u +%s)}
 KEEP=90   # days shown on the page, today included
@@ -41,6 +41,32 @@ flock -n 9 || { echo "Another run is still counting; skipping this one." >&2; ex
 
 export_csv=$(mktemp "$STATE/.export.XXXXXX")
 trap 'rm -f "$export_csv" "$STATE/.days.tsv.new" "$STATE/.uptime.json.new"' EXIT
+
+# Where VictoriaMetrics answers. In production the Hold'em app publishes no port for it
+# (docker-compose.prod.yml), so ask Docker for its container's address on the Hold'em network;
+# the host reaches that directly. UPTIME_VM_URL overrides this (local runs, tests).
+vm_url() {
+  if [ -n "${UPTIME_VM_URL:-}" ]; then
+    echo "$UPTIME_VM_URL"
+    return
+  fi
+  local id ip
+  id=$(docker ps --quiet \
+    --filter "label=com.docker.compose.project=${UPTIME_VM_PROJECT:-holdem}" \
+    --filter label=com.docker.compose.service=victoriametrics | head -1)
+  if [ -z "$id" ]; then
+    echo "The Hold'em app's VictoriaMetrics container isn't running (docker ps); nothing changed." >&2
+    return 1
+  fi
+  ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$id" \
+    | awk '{print $1}')
+  if [ -z "$ip" ]; then
+    echo "VictoriaMetrics' container ($id) has no network address; nothing changed." >&2
+    return 1
+  fi
+  echo "http://$ip:${UPTIME_VM_PORT:-8428}"
+}
+VM=$(vm_url) || exit 1
 
 # Every check of both apps since midnight (UTC) READ days ago, as "probe,unix seconds,0 or 1".
 if ! curl -fsS --noproxy '*' --max-time 120 "$VM/api/v1/export/csv" \

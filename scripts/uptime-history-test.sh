@@ -44,7 +44,23 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-export UPTIME_VM_URL=http://127.0.0.1:$port UPTIME_STATE=$work/state
+# A fake docker: the Hold'em app's victoriametrics container is at 127.0.0.1 (the stand-in), as
+# long as $work/vm-running exists.
+mkdir -p "$work/bin"
+cat > "$work/bin/docker" << 'SH'
+#!/bin/bash
+case "$1 $*" in
+  "ps "*label=com.docker.compose.project=holdem*label=com.docker.compose.service=victoriametrics*)
+    [ ! -e "$WORK/vm-running" ] || echo abc123 ;;
+  "inspect "*abc123) echo "127.0.0.1 " ;;
+  *) echo "unexpected: docker $*" >&2; exit 1 ;;
+esac
+SH
+chmod +x "$work/bin/docker"
+export PATH="$work/bin:$PATH" WORK=$work UPTIME_VM_PORT=$port
+touch "$work/vm-running"
+
+export UPTIME_STATE=$work/state
 json=$work/state/public/uptime.json
 fail() { echo "FAIL: $*"; cat "$json" 2> /dev/null || true; exit 1; }
 pass() { echo "ok: $*"; }
@@ -100,6 +116,21 @@ UPTIME_NOW=$now2 "$src/scripts/uptime-history.sh" > /dev/null || fail "second ru
 has '"poker":{"2026-12-22":[4,4],"2026-12-23":[3,4],"2026-12-24":[4,4]}'
 has '"last":"2026-12-26"'
 pass "keeps what VictoriaMetrics lost, and a day with more checks replaces it"
+
+# Its container not running: the run fails and changes nothing.
+before=$(cat "$json")
+rm "$work/vm-running"
+if UPTIME_NOW=$now2 "$src/scripts/uptime-history.sh" > /dev/null 2>&1; then
+  fail "a run with no VictoriaMetrics container should fail"
+fi
+[ "$(cat "$json")" = "$before" ] || fail "a failed run changed uptime.json"
+touch "$work/vm-running"
+pass "no VictoriaMetrics container: fails and changes nothing"
+
+# UPTIME_VM_URL skips Docker.
+PATH="/usr/bin:/bin" UPTIME_VM_URL=http://127.0.0.1:$port UPTIME_NOW=$now2 \
+  "$src/scripts/uptime-history.sh" > /dev/null || fail "UPTIME_VM_URL should work without docker"
+pass "UPTIME_VM_URL overrides finding the container"
 
 # VictoriaMetrics down: the run fails and changes nothing.
 before=$(cat "$json")
