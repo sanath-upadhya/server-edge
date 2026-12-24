@@ -25,6 +25,8 @@ connections.
 | `scripts/auto-deploy-test.sh` | CI: checks `auto-deploy.sh` against local stand-ins for GitHub and the server |
 | `systemd/` | The timer and service that run `auto-deploy.sh` |
 
+Caddy forwards to three local ports: Hold'em on 3000, Churn of Ages on 3200, and the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
+
 Caddy runs on the host's network, so it sees visitors' real addresses (also over IPv6) and ufw
 decides who reaches ports 80 and 443. The apps publish their ports on `127.0.0.1` only, so Caddy
 reaches them there, and no shared Docker network is needed.

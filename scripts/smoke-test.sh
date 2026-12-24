@@ -1,7 +1,8 @@
 #!/bin/bash
 # Starts Caddy with this repository's site files, in front of stand-ins for the apps, and checks
 # that every name answers as it should. CI runs it; it also runs anywhere with Docker and free
-# ports 18080, 18443, 3000 and 3200 (not on the server, where 3000 and 3200 are the apps').
+# ports 18080, 18443, 3000, 3200 and 3300 (not on the server, where those three are the apps'
+# and the contact form's sender's).
 #
 # Same site files as production, but with Caddy's own internal certificates instead of Let's
 # Encrypt's (local_certs), so nothing is asked of Let's Encrypt, and on ports 18080 and 18443
@@ -149,6 +150,59 @@ check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
 check "http: redirects to https" "location: https://poker.sanathupadhya.com" \
   "$(curl -s --noproxy "*" --max-time 10 --resolve poker.sanathupadhya.com:18080:127.0.0.1 -I \
     http://poker.sanathupadhya.com:18080/ | tr '[:upper:]' '[:lower:]')"
+
+# The contact form (/api/contact). First with no sender running: the page's script gets
+# {"status":"unavailable"}, a browser without it goes to the "not sent" page.
+post() { # [curl options]
+  get sanathupadhya.com /api/contact -X POST -H "Content-Type: application/x-www-form-urlencoded" "$@"
+}
+check "contact: sender down, script gets unavailable" '{"status":"unavailable"}' \
+  "$(post -H "Accept: application/json" --data "name=a")"
+check "contact: sender down, status 503" "503" \
+  "$(post -H "Accept: application/json" --data "name=a" -o /dev/null -w '%{http_code}')"
+check "contact: sender down, no script goes to the not-sent page" "location: /contact/not-sent/" \
+  "$(post --data "name=a" -D - -o /dev/null | tr '[:upper:]' '[:lower:]')"
+
+# Then a stand-in sender on 3300 that answers with what it was sent.
+cat > "$work/sender.py" <<'PY'
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        out = json.dumps({"status": "failed" if b"fail" in body else "sent",
+                          "cookie": self.headers.get("Cookie"),
+                          "auth": self.headers.get("Authorization"),
+                          "xff": self.headers.get("X-Forwarded-For"),
+                          "length": len(body)}).encode()
+        self.send_response(502 if b"fail" in body else 200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", 3300), H).serve_forever()
+PY
+python3 "$work/sender.py" &
+pids+=("$!")
+for _ in $(seq 1 20); do
+  curl -s --noproxy "*" -o /dev/null http://127.0.0.1:3300/ 2> /dev/null && break
+  sleep 0.2
+done
+answer=$(post -H "Accept: application/json" -H "Cookie: session=secret" -H "Authorization: Bearer x" \
+  -H "X-Forwarded-For: 198.51.100.66" --data "name=Ada&message=hello")
+check "contact: forwards to the sender" '"status": "sent"' "$answer"
+check "contact: no cookies reach the sender" '"cookie": null' "$answer"
+check "contact: no credentials reach the sender" '"auth": null' "$answer"
+check "contact: the visitor's address, set by Caddy" '"xff": "127.0.0.1"' "$answer"
+check "contact: the sender's own failure gets through" '"status": "failed"' \
+  "$(post -H "Accept: application/json" --data "message=fail")"
+check "contact: page protections on its answers" "x-content-type-options: nosniff" \
+  "$(post -H "Accept: application/json" --data "name=a" -D - -o /dev/null | tr '[:upper:]' '[:lower:]')"
+check "contact: posts over 16 KB are refused" "413" \
+  "$(head -c 20000 /dev/zero | tr '\0' 'x' | post --data-binary @- -o /dev/null -w '%{http_code}')"
+check "contact: only /api/contact goes to the sender" "page not found" \
+  "$(get sanathupadhya.com /api/other)"
 
 if [ "$fail" != 0 ]; then
   echo "Caddy's log:"
