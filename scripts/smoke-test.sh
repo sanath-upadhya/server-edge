@@ -1,0 +1,103 @@
+#!/bin/bash
+# Starts Caddy with this repository's site files, in front of stand-ins for the apps, and checks
+# that every name answers as it should. CI runs it; it also runs anywhere with Docker and free
+# ports 18080, 18443, 3000 and 3200 (not on the server, where 3000 and 3200 are the apps').
+#
+# Same site files as production, but with Caddy's own internal certificates instead of Let's
+# Encrypt's (local_certs), so nothing is asked of Let's Encrypt, and on ports 18080 and 18443
+# instead of 80 and 443 (GitHub's runners already use 443).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+image=$(docker compose config --images)
+work=$(mktemp -d)
+name="server-edge-smoke-$$"
+pids=()
+cleanup() {
+  docker rm -f "$name" > /dev/null 2>&1 || true
+  for pid in "${pids[@]}"; do kill "$pid" 2> /dev/null || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+# Stand-ins: Hold'em on 3000, Churn of Ages on 3200, the personal site's public/ folder.
+for app in poker:3000 churn:3200; do
+  mkdir -p "$work/${app%%:*}"
+  echo "stand-in ${app%%:*}" > "$work/${app%%:*}/index.html"
+  python3 -m http.server "${app##*:}" --bind 127.0.0.1 --directory "$work/${app%%:*}" \
+    > /dev/null 2>&1 &
+  pids+=("$!")
+done
+mkdir -p "$work/site"
+echo "personal site" > "$work/site/index.html"
+echo "%PDF-1.4" > "$work/site/resume.pdf"
+
+cat > "$work/Caddyfile" <<'CADDY'
+{
+	admin off
+	http_port 18080
+	https_port 18443
+	local_certs
+	skip_install_trust
+}
+
+import /etc/caddy/sites/*.caddy
+CADDY
+
+docker run -d --name "$name" --network host \
+  -v "$PWD/caddy/sites:/etc/caddy/sites:ro" \
+  -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -v "$work/site:/srv/personal-website:ro" \
+  "$image" > /dev/null
+
+fail=0
+check() {
+  local what=$1 expected=$2 actual=$3
+  if [[ "$actual" == *"$expected"* ]]; then
+    echo "ok    $what"
+  else
+    echo "FAIL  $what: expected \"$expected\", got:"
+    printf '%s\n' "$actual" | sed 's/^/        /'
+    fail=1
+  fi
+}
+get() { # host path [curl options]
+  local host=$1 path=$2
+  shift 2
+  curl -sk --noproxy "*" --max-time 10 --resolve "$host:18443:127.0.0.1" "$@" \
+    "https://$host:18443$path" 2>&1 || true
+}
+
+# Wait until Caddy answers (internal certificates are made on the first request).
+for _ in $(seq 1 30); do
+  [ "$(get poker.sanathupadhya.com / -o /dev/null -w '%{http_code}')" != 000 ] && break
+  sleep 1
+done
+
+check "poker: forwards to the app on 3000" "stand-in poker" "$(get poker.sanathupadhya.com /)"
+check "poker: HSTS" "strict-transport-security: max-age=31536000" \
+  "$(get poker.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
+check "churn: forwards to the app on 3200" "stand-in churn" "$(get churn.sanathupadhya.com /)"
+check "churn: HSTS" "strict-transport-security: max-age=31536000" \
+  "$(get churn.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
+check "personal site: files" "personal site" "$(get sanathupadhya.com /)"
+check "personal site: PDFs not indexed" "x-robots-tag: noindex" \
+  "$(get sanathupadhya.com /resume.pdf -I | tr '[:upper:]' '[:lower:]')"
+check "personal site: pages indexed" "200" "$(get sanathupadhya.com / -I | head -1)"
+if grep -qi '^x-robots-tag' <<< "$(get sanathupadhya.com / -I)"; then
+  echo "FAIL  personal site: the page itself has X-Robots-Tag"
+  fail=1
+fi
+check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
+  "$(get www.sanathupadhya.com '/about?x=1' -I | tr '[:upper:]' '[:lower:]')"
+check "http: redirects to https" "location: https://poker.sanathupadhya.com" \
+  "$(curl -s --noproxy "*" --max-time 10 --resolve poker.sanathupadhya.com:18080:127.0.0.1 -I \
+    http://poker.sanathupadhya.com:18080/ | tr '[:upper:]' '[:lower:]')"
+
+if [ "$fail" != 0 ]; then
+  echo "Caddy's log:"
+  docker logs "$name" 2>&1 | tail -30
+  exit 1
+fi
+echo "All sites answer."
