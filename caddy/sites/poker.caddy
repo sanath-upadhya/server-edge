@@ -6,6 +6,8 @@ poker.sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
 	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
 	import app_security_headers
+	# Per-visitor limits, and the 429 answer over them (_rate-limits.caddy).
+	import app_rate_limits poker /ws 200
 
 	# Caddy sets X-Forwarded-For to the player's address alone (it trusts no proxy in front of it,
 	# so whatever the browser sent in that header is dropped), and X-Forwarded-Proto to https.

@@ -21,7 +21,13 @@ name: server-edge
 
 services:
   caddy:
-    image: caddy:2.11.9-alpine
+    # Caddy plus the rate limit plugin (image/Dockerfile), built here on the server: stock Caddy
+    # has no rate limiter. pull_policy: build rebuilds on every `up` or `run`, which takes a
+    # second from the cache, so a change to image/Dockerfile goes live on its own with the next
+    # deploy. Nothing is pulled from or pushed to a registry under this name.
+    image: server-edge-caddy:2.11.9
+    build: ./image
+    pull_policy: build
     network_mode: host
     restart: unless-stopped
     logging:
@@ -29,10 +35,15 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+    environment:
+      # Go collects garbage harder as Caddy nears this, well before the memory limit below, so a
+      # burst of new visitors doesn't get it stopped for using too much memory.
+      GOMEMLIMIT: 200MiB
     deploy:
       resources:
         limits:
-          memory: 128m
+          # 256 MB: the rate limits keep a small buffer per visitor (_rate-limits.caddy).
+          memory: 256m
     volumes:
       # The folder, not the file: a file mount would keep the old file after a git pull.
       - ./caddy:/etc/caddy:ro

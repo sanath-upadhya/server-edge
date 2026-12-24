@@ -1,0 +1,158 @@
+# Per-visitor rate limits, so one address can't flood the server (and the two apps and the
+# contact form behind it, which share its memory and CPU). Only snippets, no site: each site file
+# imports them. The file name starts with "_" so the Caddyfile's import of sites/*.caddy reads it
+# before the files that use it. Stock Caddy has no rate limiter: these use the caddy-ratelimit
+# plugin, built into the image by image/Dockerfile.
+#
+# How a limit works: each zone counts a visitor's requests over a sliding window (the last 5
+# seconds, say). A request over the limit gets 429 Too Many Requests with a Retry-After header
+# (the seconds until the oldest counted request leaves the window), never reaches the app, and
+# isn't counted itself, so a browser that waits is let in again. A request can count in more
+# than one zone: a sign-up code request counts in "codes" and in "api".
+#
+# A visitor is their IP address. IPv6 addresses count per /56 (a home or office network; a
+# provider gives one a /64 to /48), so one network can't get around a limit by cycling through its
+# addresses. Players behind one shared address (an office, a school) share a limit, which is why
+# every limit is several times what one busy player sends.
+#
+# The limits, and why (measured from the apps' code, Dec 2026):
+#
+#   Hold'em and Churn of Ages, per visitor:
+#     codes   6 per 10 minutes   POSTs that email a code: sign-up, password reset and their
+#                                resends. The apps already limit mails per email address (one a
+#                                minute, five an hour), but not per visitor, so one visitor could
+#                                send to many email addresses and use up Brevo's daily mail
+#                                allowance, which both apps and the contact form share. A real
+#                                visitor sends one to three.
+#     api     100 per 5 s        /api/* and the game socket. A Churn raid with its socket down
+#                                polls 4 times a second, plus troop drops and the other polls:
+#                                about 10 a second at most. Hold'em sends far fewer (its tables
+#                                are on the socket). A live socket is one request however long it
+#                                stays open: only reconnects count.
+#     pages   Churn 400 per 5 s  everything else (the game's files). Churn loads about 180 files
+#             Hold'em 200 per 5 s  on every start (its art isn't cached), so two quick reloads
+#                                come to about 360. Hold'em loads a few dozen.
+#
+#   sanathupadhya.com, per visitor (www.sanathupadhya.com only redirects, and has none):
+#     contact  10 per minute     /api/contact. The sender keeps its own, stricter limits (3 in a
+#                                burst, 10 a day per visitor); this only keeps a flood of posts
+#                                away from it. Over the limit, the form's script shows its usual
+#                                "You've sent a few messages in a short time" note.
+#     status   30 per minute     /status/poker and /status/churn. Each one asks an app's health
+#                                check, which asks its database. The home page asks each once,
+#                                the status page once a minute. Over the limit, the dots show
+#                                "couldn't check", never "down".
+#     pages    200 per 5 s       everything else. A page and its files are about 20 requests.
+#
+# To change a limit, edit its events (how many) or window (over how long) below, or the pages
+# number in poker.caddy or churn.caddy, and open a pull request; it goes live on merge like any
+# other change here. To see whether anyone hits them, on the server:
+#   docker compose logs caddy | grep "rate limit exceeded"
+# (each refusal logs its zone and address).
+#
+# Memory: each visitor seen in a zone holds a buffer of about 24 bytes per allowed request (10 KB
+# for Churn's pages) until a window passes with nothing from them; a sweep every 15 seconds frees
+# it. 8,000 new visitors within 15 seconds took Caddy to about 120 MB in a test, which is why its
+# memory limit in docker-compose.yml is 256 MB, with GOMEMLIMIT just under it. Short windows keep
+# these buffers small. The plugin's per-visitor metrics are off (they'd keep an entry per address
+# forever).
+#
+# Cloudflare: this counts the address the connection comes from, which is the visitor's while the
+# DNS records are "DNS only" (grey cloud). If a record is ever switched to "Proxied" (orange
+# cloud), every visitor to that name would arrive from Cloudflare's addresses and share its
+# limits. Before switching, tell Caddy to trust Cloudflare and read the visitor's address from its
+# header: in the Caddyfile's global options, `servers { trusted_proxies static <Cloudflare's
+# ranges from https://www.cloudflare.com/ips/> ; client_ip_headers CF-Connecting-IP }`. The key
+# below ({client_ip}) then follows by itself (and so does the address Caddy passes to the apps).
+
+# An app (Hold'em, Churn of Ages):
+#   import app_rate_limits <zone name prefix> <socket path> <pages per 5 s>
+(app_rate_limits) {
+	rate_limit {
+		zone {args[0]}_codes {
+			match {
+				method POST
+				path /api/auth/register /api/auth/register/resend /api/auth/password-reset /api/auth/password-reset/resend
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 6
+			window 10m
+		}
+		zone {args[0]}_api {
+			match {
+				path /api/* {args[1]}
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 100
+			window 5s
+		}
+		zone {args[0]}_pages {
+			match {
+				not path /api/* {args[1]}
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events {args[2]}
+			window 5s
+		}
+		sweep_interval 15s
+		disable_metrics
+	}
+
+	# The answer over a limit (with the Retry-After header set above): the apps' own error shape
+	# for the API, a line of text for anything else. Caddy's own, not the app's, and not cached.
+	handle_errors 429 {
+		header Cache-Control no-store
+		@api path /api/*
+		handle @api {
+			header Content-Type application/problem+json
+			respond `{"status":429,"title":"Too Many Requests","detail":"Too many requests from your network. Please wait a few seconds and try again."}` 429
+		}
+		handle {
+			import too_many_requests_text
+		}
+	}
+}
+
+# The personal site. Its answer over a limit is in personal-site.caddy (handle_errors 429),
+# beside its other error answers.
+(personal_site_rate_limits) {
+	rate_limit {
+		zone site_contact {
+			match {
+				path /api/contact
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 10
+			window 1m
+		}
+		zone site_status {
+			match {
+				path /status/*
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 30
+			window 1m
+		}
+		zone site_pages {
+			match {
+				not path /api/contact /status/*
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 200
+			window 5s
+		}
+		sweep_interval 15s
+		disable_metrics
+	}
+}
+
+(too_many_requests_text) {
+	header Content-Type "text/plain; charset=utf-8"
+	respond "Too many requests from your network. Please wait a few seconds and try again." 429
+}

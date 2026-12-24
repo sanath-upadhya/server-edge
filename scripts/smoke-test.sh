@@ -4,6 +4,9 @@
 # ports 18080, 18443, 3000, 3200 and 3300 (not on the server, where those three are the apps'
 # and the contact form's sender's).
 #
+# It uses the image docker-compose.yml names (Caddy with the rate limit plugin, image/Dockerfile),
+# and builds it first if it isn't there: `docker compose build caddy` rebuilds it after a change.
+#
 # Same site files as production, but with Caddy's own internal certificates instead of Let's
 # Encrypt's (local_certs), so nothing is asked of Let's Encrypt, and on ports 18080 and 18443
 # instead of 80 and 443 (GitHub's runners already use 443).
@@ -14,6 +17,7 @@ export COMPOSE_FILE=docker-compose.yml
 unset COMPOSE_PROJECT_NAME
 
 image=$(docker compose config --images)
+docker image inspect "$image" > /dev/null 2>&1 || docker compose build caddy
 work=$(mktemp -d)
 name="server-edge-smoke-$$"
 pids=()
@@ -203,6 +207,65 @@ check "contact: posts over 16 KB are refused" "413" \
   "$(head -c 20000 /dev/zero | tr '\0' 'x' | post --data-binary @- -o /dev/null -w '%{http_code}')"
 check "contact: only /api/contact goes to the sender" "page not found" \
   "$(get sanathupadhya.com /api/other)"
+
+# Rate limits (_rate-limits.caddy). Every request here comes from 127.0.0.1, one visitor, so each
+# check runs a zone up to its limit and looks at the answer after it. Last, because a used-up zone
+# stays used up for its window.
+many() { # n host path [curl options]: the status code of n requests over one connection
+  local n=$1 host=$2 path=$3
+  shift 3
+  local urls=()
+  for _ in $(seq 1 "$n"); do urls+=(-o /dev/null "https://$host:18443$path"); done
+  curl -sk --noproxy "*" --max-time 60 --resolve "$host:18443:127.0.0.1" "$@" \
+    -w '%{http_code}\n' "${urls[@]}" 2>&1 || true
+}
+codes=$(many 6 poker.sanathupadhya.com /api/auth/register -X POST)
+if grep -q 429 <<< "$codes"; then
+  echo "FAIL  limits: a sign-up code request under the limit got 429"
+  fail=1
+else
+  echo "ok    limits: 6 sign-up code requests get through"
+fi
+over=$(get poker.sanathupadhya.com /api/auth/register -X POST -D - | tr '[:upper:]' '[:lower:]')
+check "limits: the 7th code request in 10 minutes is refused" "http/2 429" "$over"
+check "limits: with Retry-After" "retry-after: " "$over"
+check "limits: the API's answer is JSON" "content-type: application/problem+json" "$over"
+check "limits: the answer says what to do" '"status":429' "$over"
+check "limits: HSTS on the answer too" "strict-transport-security: max-age=31536000" "$over"
+# (The stand-in has no /api/auth/login, so reaching it means a 404.)
+check "limits: code mails don't hold up other API requests" "404" \
+  "$(get poker.sanathupadhya.com /api/auth/login -o /dev/null -w '%{http_code}')"
+check "limits: nor the app's pages" "stand-in poker" "$(get poker.sanathupadhya.com /)"
+
+# The checks above already sent Hold'em a few page requests, so 220 more go over 200: the first
+# ones get through, and once one is refused, the rest of the 5 seconds are too.
+codes=$(many 220 poker.sanathupadhya.com /)
+first=$(grep -m1 -n -v '^200$' <<< "$codes" | cut -d: -f1)
+if [ -z "$first" ] || [ "$first" -lt 190 ] || grep -q '^200$' <<< "$(tail -n +"$first" <<< "$codes")" \
+  || grep -qv '^\(200\|429\)$' <<< "$codes"; then
+  echo "FAIL  limits: 220 Hold'em page requests in 5 s got: $(sort <<< "$codes" | uniq -c | tr '\n' ' ')"
+  fail=1
+else
+  echo "ok    limits: Hold'em page requests get through up to 200 in 5 s, then 429"
+fi
+over=$(get poker.sanathupadhya.com / -D - | tr '[:upper:]' '[:lower:]')
+check "limits: and the next one too" "http/2 429" "$over"
+check "limits: pages get a line of text" "too many requests from your network" "$over"
+check "limits: not cached" "cache-control: no-store" "$over"
+check "limits: one app's limit leaves the other alone" "stand-in churn" \
+  "$(get churn.sanathupadhya.com /)"
+check "limits: and the personal site" "personal site" "$(get sanathupadhya.com /)"
+
+status=$(many 40 sanathupadhya.com /status/poker)
+check "limits: status checks over 30 a minute are refused" "429" "$status"
+check "limits: but the first of them got through" "200" "$(head -1 <<< "$status")"
+
+contact=$(many 15 sanathupadhya.com /api/contact -X POST -H "Accept: application/json" --data "name=a")
+check "limits: contact posts over 10 a minute are refused" "429" "$contact"
+check "limits: the form's script gets its usual slow-down note" '{"status":"slow-down"}' \
+  "$(post -H "Accept: application/json" --data "name=a")"
+check "limits: a browser without the script goes to the not-sent page" \
+  "location: /contact/not-sent/" "$(post --data "name=a" -D - -o /dev/null | tr '[:upper:]' '[:lower:]')"
 
 if [ "$fail" != 0 ]; then
   echo "Caddy's log:"
