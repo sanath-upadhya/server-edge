@@ -96,6 +96,18 @@ sanathupadhya.com {
 		import app_status 127.0.0.1:3200 churn.sanathupadhya.com
 	}
 
+	# 90 days of daily uptime for both apps, for the status page's bars. The file is written every
+	# hour by scripts/uptime-history.sh (counts of the server's own checks, nothing about visitors)
+	# into /var/lib/server-edge-uptime/public, mounted at /srv/uptime (docker-compose.yml). Until
+	# the first run there's no file, and the page says the history isn't there yet.
+	handle /status/uptime.json {
+		rewrite * /uptime.json
+		header Cache-Control "public, max-age=300"
+		file_server {
+			root /srv/uptime
+		}
+	}
+
 	file_server
 
 	# An address that isn't a file gets the site's own not-found page (public/404.html in the

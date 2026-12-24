@@ -41,7 +41,8 @@
 #     status   30 per minute     /status/poker and /status/churn. Each one asks an app's health
 #                                check, which asks its database. The home page asks each once,
 #                                the status page once a minute. Over the limit, the dots show
-#                                "couldn't check", never "down".
+#                                "couldn't check", never "down". Also /status/uptime.json, a
+#                                small file the status page reads once.
 #     pages    200 per 5 s       everything else. A page and its files are about 20 requests.
 #
 # To change a limit, edit its events (how many) or window (over how long) below, or the pages

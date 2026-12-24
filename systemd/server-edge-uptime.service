@@ -1,0 +1,31 @@
+# Uptime history for the status page: runs scripts/uptime-history.sh, which counts the last 28
+# days of the Hold'em app's checks of both apps and keeps 90 days of daily counts in
+# /var/lib/server-edge-uptime. Started by server-edge-uptime.timer; see the README.
+#
+#   systemctl start server-edge-uptime     count now
+#   journalctl -u server-edge-uptime       what it did
+[Unit]
+Description=server-edge: count a day of app uptime for the status page
+Documentation=https://github.com/sanath-upadhya/server-edge#uptime-history
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/server-edge/scripts/uptime-history.sh
+# /var/lib/server-edge-uptime, the only place it may write.
+StateDirectory=server-edge-uptime
+StateDirectoryMode=0755
+TimeoutStartSec=5min
+Nice=10
+# It reads about 160,000 small rows a run; this is far more than it needs.
+MemoryMax=128M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

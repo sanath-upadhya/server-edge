@@ -1,0 +1,114 @@
+#!/bin/bash
+# Uptime history for the status page (sanathupadhya.com/status/, in the personal-website repo).
+# Runs on the server every hour (systemd timer server-edge-uptime.timer, systemd/), as root from
+# this checkout (/opt/server-edge). See the README, "Uptime history".
+#
+# Where the numbers come from: the Hold'em app's Alloy checks both apps' public addresses every
+# 30 seconds from the server itself (blackbox probes "site", which is Hold'em, and "churn") and
+# keeps the answers in its VictoriaMetrics, on 127.0.0.1:8428. That keeps only 30 days, so each run
+# reads the last 28 days from it, counts per app and per day (UTC) how many checks ran and how many
+# passed, and keeps those counts here, for 90 days. Nothing about visitors is read or kept.
+#
+#   $STATE/days.tsv             app, day, checks passed, checks run; one line per app and day
+#   $STATE/public/uptime.json   the same for the page, served by Caddy as /status/uptime.json
+#                               (caddy/sites/personal-site.caddy; docker-compose.yml mounts
+#                               $STATE/public there)
+#
+# A day already kept is replaced only by a count with at least as many checks, so a day that
+# VictoriaMetrics lost (a reset, a restart that wiped it) keeps what was counted before. If
+# VictoriaMetrics can't be reached, nothing is changed and the run fails (journalctl -u
+# server-edge-uptime); the page keeps showing the last good file.
+#
+#   systemctl start server-edge-uptime    count now instead of at the next hour
+#
+# Settings read from the environment (all optional, for tests): UPTIME_VM_URL (default
+# http://127.0.0.1:8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
+# to count up to, in Unix seconds; default now).
+set -euo pipefail
+
+VM=${UPTIME_VM_URL:-http://127.0.0.1:8428}
+STATE=${UPTIME_STATE:-/var/lib/server-edge-uptime}
+NOW=${UPTIME_NOW:-$(date -u +%s)}
+KEEP=90   # days shown on the page, today included
+READ=28   # days read again from VictoriaMetrics each run (it keeps 30)
+
+today=$((NOW / 86400))
+from=$((today - READ))
+
+mkdir -p "$STATE/public"
+exec 9>> "$STATE/.lock"
+flock -n 9 || { echo "Another run is still counting; skipping this one." >&2; exit 0; }
+
+export_csv=$(mktemp "$STATE/.export.XXXXXX")
+trap 'rm -f "$export_csv" "$STATE/.days.tsv.new" "$STATE/.uptime.json.new"' EXIT
+
+# Every check of both apps since midnight (UTC) READ days ago, as "probe,unix seconds,0 or 1".
+if ! curl -fsS --noproxy '*' --max-time 120 "$VM/api/v1/export/csv" \
+    --data-urlencode 'format=probe,__timestamp__:unix_s,__value__' \
+    --data-urlencode 'match[]=probe_success{job="probe",probe=~"site|churn"}' \
+    --data-urlencode "start=$((from * 86400))" \
+    --data-urlencode "end=$NOW" > "$export_csv"; then
+  echo "Can't read the checks from VictoriaMetrics at $VM (is the Hold'em app's monitoring up?); nothing changed." >&2
+  exit 1
+fi
+
+touch "$STATE/days.tsv"
+
+# Count, then merge with what's kept. Plain awk (mawk on Debian has no date functions), so days are
+# numbers (Unix seconds / 86400) turned into dates with the usual civil-calendar sums.
+awk -v from="$from" -v today="$today" -v keep="$KEEP" '
+  function ymd(d,   z, era, doe, yoe, y, doy, mp, dd, m) {
+    z = d + 719468; era = int(z / 146097); doe = z - era * 146097
+    yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
+    y = yoe + era * 400; doy = doe - (365 * yoe + int(yoe / 4) - int(yoe / 100))
+    mp = int((5 * doy + 2) / 153); dd = doy - int((153 * mp + 2) / 5) + 1
+    m = mp < 10 ? mp + 3 : mp - 9
+    if (m <= 2) y++
+    return sprintf("%04d-%02d-%02d", y, m, dd)
+  }
+  BEGIN { FS = "[\t,]"; oldest = ymd(today - keep + 1) }
+  # What is kept already: app, day, passed, run.
+  FILENAME == ARGV[1] {
+    if (NF == 4) { old[$1 SUBSEP $2] = $3 SUBSEP $4 }
+    next
+  }
+  # The checks. The same probe can come as more than one series (after a restart of Alloy), so a
+  # moment counts once, and as passed if any of its answers passed.
+  {
+    gsub(/["\r]/, "")
+    app = $1 == "site" ? "poker" : ($1 == "churn" ? "churn" : "")
+    if (app == "" || $3 !~ /^[0-9.]+$/ || $2 !~ /^[0-9.]+$/) next
+    day = int($2 / 86400)
+    if (day < from || day > today) next
+    key = app SUBSEP int($2)
+    if (!(key in seen)) { seen[key] = 0; run[app SUBSEP day]++ }
+    if ($3 + 0 >= 1 && seen[key] == 0) { seen[key] = 1; passed[app SUBSEP day]++ }
+  }
+  END {
+    for (k in run) {
+      split(k, p, SUBSEP); d = ymd(p[2]); nk = p[1] SUBSEP d
+      if (nk in old) { split(old[nk], o, SUBSEP); if (o[2] + 0 > run[k]) continue }
+      old[nk] = (passed[k] + 0) SUBSEP run[k]
+    }
+    for (k in old) {
+      split(k, p, SUBSEP); split(old[k], o, SUBSEP)
+      if (p[2] >= oldest && p[2] <= ymd(today)) printf "%s\t%s\t%d\t%d\n", p[1], p[2], o[1], o[2]
+    }
+  }
+' "$STATE/days.tsv" "$export_csv" | LC_ALL=C sort > "$STATE/.days.tsv.new"
+
+# The page's file. "last" is today on the server (UTC), so the page doesn't go by the visitor's
+# clock; each day is [checks passed, checks run].
+awk -v updated="$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" -v keep="$KEEP" '
+  BEGIN { FS = "\t"; n["poker"] = 0; n["churn"] = 0 }
+  { line[$1] = line[$1] (n[$1]++ ? "," : "") sprintf("\"%s\":[%d,%d]", $2, $3, $4) }
+  END {
+    printf "{\"updated\":\"%s\",\"days\":%d,\"last\":\"%s\",\"apps\":{", updated, keep, substr(updated, 1, 10)
+    printf "\"poker\":{%s},\"churn\":{%s}}}\n", line["poker"], line["churn"]
+  }
+' "$STATE/.days.tsv.new" > "$STATE/.uptime.json.new"
+
+chmod 644 "$STATE/.days.tsv.new" "$STATE/.uptime.json.new"
+mv "$STATE/.days.tsv.new" "$STATE/days.tsv"
+mv "$STATE/.uptime.json.new" "$STATE/public/uptime.json"
+echo "Counted $(wc -l < "$export_csv") checks; $(wc -l < "$STATE/days.tsv") app-days kept."
