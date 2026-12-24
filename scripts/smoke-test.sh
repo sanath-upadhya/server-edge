@@ -42,6 +42,9 @@ mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
 echo "page not found" > "$work/site/404.html"
+mkdir -p "$work/uptime"
+echo '{"updated":"2026-12-24T18:05:00Z","days":90,"last":"2026-12-24","apps":{"poker":{},"churn":{}}}' \
+  > "$work/uptime/uptime.json"
 
 cat > "$work/Caddyfile" <<'CADDY'
 {
@@ -59,6 +62,7 @@ docker run -d --name "$name" --network host \
   -v "$PWD/caddy/sites:/etc/caddy/sites:ro" \
   -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro" \
   -v "$work/site:/srv/personal-website:ro" \
+  -v "$work/uptime:/srv/uptime:ro" \
   "$image" > /dev/null
 
 fail=0
@@ -147,6 +151,15 @@ if grep -qi '^server: SimpleHTTP' <<< "$(get sanathupadhya.com /status/poker -D 
 fi
 check "status: other paths are the 404 page" "page not found" \
   "$(get sanathupadhya.com /status/other)"
+check "uptime history: served" '"last":"2026-12-24"' "$(get sanathupadhya.com /status/uptime.json)"
+uptime_headers=$(get sanathupadhya.com /status/uptime.json -I | tr '[:upper:]' '[:lower:]')
+check "uptime history: JSON" "content-type: application/json" "$uptime_headers"
+check "uptime history: cached for 5 minutes" "cache-control: public, max-age=300" "$uptime_headers"
+check "uptime history: page protections" "x-content-type-options: nosniff" "$uptime_headers"
+check "uptime history: only that one file" "page not found" "$(get sanathupadhya.com /uptime.json)"
+rm "$work/uptime/uptime.json"
+check "uptime history: before the first run, a 404" "404" \
+  "$(get sanathupadhya.com /status/uptime.json -o /dev/null -w '%{http_code}')"
 check "www: HSTS and protections" "x-content-type-options: nosniff" \
   "$(get www.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \

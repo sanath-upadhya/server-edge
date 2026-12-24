@@ -1,0 +1,14 @@
+# Starts server-edge-uptime.service a few minutes after boot and then every hour, so today's bar on
+# the status page is at most about an hour behind. Persistent: a run missed while the server was
+# off happens when it's back.
+[Unit]
+Description=server-edge: count app uptime for the status page every hour
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*-*-* *:05:00
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

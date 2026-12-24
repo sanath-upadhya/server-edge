@@ -24,7 +24,9 @@ connections.
 | `scripts/smoke-test.sh` | CI: runs Caddy with these site files in front of stand-ins and checks every name |
 | `scripts/auto-deploy.sh` | On the server, every minute: deploys new merges to main of the personal site and of this repository ([Deploy on merge](#deploy-on-merge)) |
 | `scripts/auto-deploy-test.sh` | CI: checks `auto-deploy.sh` against local stand-ins for GitHub and the server |
-| `systemd/` | The timer and service that run `auto-deploy.sh` |
+| `scripts/uptime-history.sh` | On the server, every hour: 90 days of daily uptime for the status page ([Uptime history](#uptime-history)) |
+| `scripts/uptime-history-test.sh` | CI: checks `uptime-history.sh` against a stand-in for VictoriaMetrics |
+| `systemd/` | The timers and services that run `auto-deploy.sh` and `uptime-history.sh` |
 
 Caddy forwards to three local ports: Hold'em on 3000, Churn of Ages on 3200, and the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
 
@@ -149,6 +151,53 @@ To turn it off: `systemctl disable --now server-edge-deploy.timer`.
 
 To test the script without a server: `./scripts/auto-deploy-test.sh` (CI runs it too).
 
+## Uptime history
+
+The status page (`sanathupadhya.com/status/`, in the personal-website repo) shows a bar per day for
+the last 90 days for each app. The numbers are the server's own checks, never visitor data:
+
+- The Hold'em app's Alloy already checks both apps' public addresses every 30 seconds from the
+  server (blackbox probes `site`, which is Hold'em, and `churn`) and keeps the answers in its
+  VictoriaMetrics on `127.0.0.1:8428`. That keeps only 30 days.
+- Every hour, `scripts/uptime-history.sh` (timer `server-edge-uptime.timer`) reads the last 28 days
+  of those checks and counts, per app and per day (UTC), how many ran and how many passed. It keeps
+  the counts in `/var/lib/server-edge-uptime/days.tsv`, for 90 days, so the history outlives
+  VictoriaMetrics' 30. A day already counted is only replaced by a count with at least as many
+  checks, so data VictoriaMetrics loses doesn't erase a day.
+- It writes the same counts to `/var/lib/server-edge-uptime/public/uptime.json`, which Caddy serves
+  as `sanathupadhya.com/status/uptime.json` (`docker-compose.yml` mounts that folder at
+  `/srv/uptime`). It's a few KB.
+
+If VictoriaMetrics can't be reached, the run fails and changes nothing; the page keeps the last
+file. The first run fills in the days VictoriaMetrics still has (up to 28), so the bars start
+with about four weeks of history and grow to 90 days. Days with no checks at all (before that, or
+while the Hold'em app's monitoring was down) show as empty bars, never as down. Because the checks
+run on the same server, a problem with the network between visitors and the server doesn't show.
+
+```bash
+systemctl start server-edge-uptime                 # count now instead of at the next hour
+journalctl -u server-edge-uptime -n 20             # what it counted, or why it failed
+cat /var/lib/server-edge-uptime/days.tsv           # app, day, checks passed, checks run
+curl -s https://sanathupadhya.com/status/uptime.json
+```
+
+**Setting it up, once,** as root on the server, after the pull request that adds it is merged and
+Deploy on merge has pulled it (`journalctl -u server-edge-deploy -n 5` shows the deploy; Caddy
+is recreated once for the new folder, a few seconds without HTTPS):
+
+```bash
+cd /opt/server-edge
+cp systemd/server-edge-uptime.service systemd/server-edge-uptime.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now server-edge-uptime.timer
+systemctl start server-edge-uptime && journalctl -u server-edge-uptime -n 5
+```
+
+The last line should end with something like "Counted 160000 checks; 40 app-days kept." To turn
+it off: `systemctl disable --now server-edge-uptime.timer` (the page then keeps showing the last
+file; delete `/var/lib/server-edge-uptime` to remove the history too).
+
+To test the script without a server: `./scripts/uptime-history-test.sh` (CI runs it too).
+
 ## A shell that ran `holdem`
 
 The Hold'em app's `holdem` shortcut sets `COMPOSE_FILE` to Hold'em's compose files, and that stays
@@ -169,6 +218,7 @@ curl -sI https://sanathupadhya.com              # 200
 curl -sI https://www.sanathupadhya.com          # 308 to https://sanathupadhya.com/
 curl -s https://sanathupadhya.com/status/poker  # {"status":"up"}: the Live dot on the Hold'em card
 curl -s https://sanathupadhya.com/status/churn  # {"status":"up"}: the same for Churn of Ages
+curl -s https://sanathupadhya.com/status/uptime.json  # 90 days of daily uptime (Uptime history)
 ```
 
 On the server: `cd /opt/server-edge && docker compose logs --tail 50 caddy` (certificates obtained or

@@ -44,6 +44,10 @@ jobs:
         # scripts/auto-deploy.sh against local stand-ins for GitHub and the server.
         run: ./scripts/auto-deploy-test.sh
 
+      - name: Uptime history
+        # scripts/uptime-history.sh against a stand-in for VictoriaMetrics.
+        run: ./scripts/uptime-history-test.sh
+
       - name: Sites answer
         # Caddy with this config and internal certificates, in front of stand-ins for the apps.
         run: ./scripts/smoke-test.sh
