@@ -42,6 +42,9 @@ mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
 echo "page not found" > "$work/site/404.html"
+echo "console.log(1)" > "$work/site/app.js"
+echo "body{}" > "$work/site/app.css"
+echo "font" > "$work/site/font.woff2"
 mkdir -p "$work/uptime"
 echo '{"updated":"2026-12-24T18:05:00Z","days":90,"last":"2026-12-24","apps":{"poker":{},"churn":{}}}' \
   > "$work/uptime/uptime.json"
@@ -126,6 +129,14 @@ for h in "content-security-policy: default-src 'self'" "x-frame-options: deny" \
   "permissions-policy: camera=()"; do
   check "personal site: ${h%%:*}" "$h" "$site_headers"
 done
+for p in / /index.html /app.js /app.css; do
+  check "personal site: browsers check back for $p" "cache-control: no-cache" \
+    "$(get sanathupadhya.com "$p" -I | tr '[:upper:]' '[:lower:]')"
+done
+if grep -qi '^cache-control' <<< "$(get sanathupadhya.com /font.woff2 -I)"; then
+  echo "FAIL  personal site: fonts got a Cache-Control"
+  fail=1
+fi
 check "personal site: protections on a missing page too" "x-content-type-options: nosniff" \
   "$(get sanathupadhya.com /no-such-page -I | tr '[:upper:]' '[:lower:]')"
 pdf_headers=$(get sanathupadhya.com /resume.pdf -I | tr '[:upper:]' '[:lower:]')
