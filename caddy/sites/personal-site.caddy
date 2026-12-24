@@ -68,6 +68,25 @@ sanathupadhya.com {
 	header @pdf X-Robots-Tag "noindex"
 	encode zstd gzip
 
+	# The contact form in the footer (public/index.html in the personal-website repo). Its sender
+	# is a small container from that repo's contact-sender/ folder, on 127.0.0.1:3300, that emails
+	# Sanath through Brevo; it checks every post and keeps its own rate limits. Caddy only caps the
+	# size (a form post is far under 16 KB), passes the visitor's address in X-Forwarded-For (set by
+	# Caddy, so a visitor can't fake it) and keeps cookies and credentials away from it.
+	handle /api/contact {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:3300 {
+			header_up -Cookie
+			header_up -Authorization
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 20s
+			}
+		}
+	}
+
 	handle /status/poker {
 		import app_status 127.0.0.1:3000 poker.sanathupadhya.com
 	}
@@ -91,6 +110,23 @@ sanathupadhya.com {
 		@status path /status/*
 		handle @status {
 			import app_status_answer down
+		}
+		# The contact form's sender isn't running: the page's script (which asks for JSON) says the
+		# form is unavailable; a browser without the script goes to the "not sent" page.
+		@contact_json {
+			path /api/contact
+			header Accept *application/json*
+		}
+		handle @contact_json {
+			header Content-Type application/json
+			header Cache-Control no-store
+			respond `{"status":"unavailable"}` 503
+		}
+		@contact path /api/contact
+		handle @contact {
+			# (redir keeps the error's 502 here, so the redirect is spelled out.)
+			header Location /contact/not-sent/
+			respond 303
 		}
 	}
 }
