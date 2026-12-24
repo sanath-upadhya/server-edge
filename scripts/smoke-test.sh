@@ -31,6 +31,8 @@ for app in poker:3000 churn:3200; do
     > /dev/null 2>&1 &
   pids+=("$!")
 done
+# Hold'em's stand-in answers /health; Churn's has none (a 404), so it counts as down.
+echo '{"status":"UP","components":{"db":"detail"}}' > "$work/poker/health"
 mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
@@ -110,6 +112,23 @@ if grep -q '^content-security-policy' <<< "$pdf_headers"; then
   echo "FAIL  personal site: PDFs have a Content-Security-Policy (it can upset PDF viewers)"
   fail=1
 fi
+check "status: poker up" '{"status":"up"}' "$(get sanathupadhya.com /status/poker)"
+check "status: churn down when its health check fails" '{"status":"down"}' \
+  "$(get sanathupadhya.com /status/churn)"
+if grep -q 'components' <<< "$(get sanathupadhya.com /status/poker)"; then
+  echo "FAIL  status: the app's own health answer got through"
+  fail=1
+fi
+check "status: down is still a 200" "200" \
+  "$(get sanathupadhya.com /status/churn -o /dev/null -w '%{http_code}')"
+check "status: not cached" "cache-control: no-store" \
+  "$(get sanathupadhya.com /status/poker -I | tr '[:upper:]' '[:lower:]')"
+if grep -qi '^server: SimpleHTTP' <<< "$(get sanathupadhya.com /status/poker -D - -o /dev/null)"; then
+  echo "FAIL  status: the app's response headers got through"
+  fail=1
+fi
+check "status: other paths are the 404 page" "page not found" \
+  "$(get sanathupadhya.com /status/other)"
 check "www: HSTS and protections" "x-content-type-options: nosniff" \
   "$(get www.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \

@@ -24,6 +24,39 @@
 	}
 }
 
+# Up or down for the Live dots on the Hold'em and Churn of Ages cards (public/index.html in the
+# personal-website repo). The page asks its own site (/status/poker, /status/churn), so it needs
+# no cross-site request, no CORS and no change to connect-src above. Caddy asks the app's own
+# /health (each app's nginx forwards it to the backend's /actuator/health) and throws the answer
+# away: the visitor gets {"status":"up"} or {"status":"down"} and nothing else, no upstream
+# headers, timings or error text. Always status 200, so a down app doesn't print an error in the
+# visitor's console. No cookies or credentials go to the app.
+(app_status) {
+	rewrite * /health
+	reverse_proxy {args[0]} {
+		header_up Host {args[1]}
+		header_up -Cookie
+		header_up -Authorization
+		transport http {
+			dial_timeout 2s
+			response_header_timeout 4s
+		}
+		@up status 2xx
+		handle_response @up {
+			import app_status_answer up
+		}
+		handle_response {
+			import app_status_answer down
+		}
+	}
+}
+
+(app_status_answer) {
+	header Content-Type application/json
+	header Cache-Control no-store
+	respond `{"status":"{args[0]}"}` 200
+}
+
 sanathupadhya.com {
 	header Strict-Transport-Security "max-age=31536000"
 	import personal_site_security_headers
@@ -34,6 +67,14 @@ sanathupadhya.com {
 	@pdf path *.pdf
 	header @pdf X-Robots-Tag "noindex"
 	encode zstd gzip
+
+	handle /status/poker {
+		import app_status 127.0.0.1:3000 poker.sanathupadhya.com
+	}
+	handle /status/churn {
+		import app_status 127.0.0.1:3200 churn.sanathupadhya.com
+	}
+
 	file_server
 
 	# An address that isn't a file gets the site's own not-found page (public/404.html in the
@@ -42,6 +83,15 @@ sanathupadhya.com {
 	handle_errors 404 {
 		rewrite * /404.html
 		file_server
+	}
+
+	# An app that can't be reached at all (stopped, or slower than the timeouts above): still a
+	# plain "down" for the dots, not Caddy's error page.
+	handle_errors 502 504 {
+		@status path /status/*
+		handle @status {
+			import app_status_answer down
+		}
 	}
 }
 
