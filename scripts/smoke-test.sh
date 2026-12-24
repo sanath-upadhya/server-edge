@@ -85,6 +85,10 @@ check "churn: forwards to the app on 3200" "stand-in churn" "$(get churn.sanathu
 check "churn: HSTS" "strict-transport-security: max-age=31536000" \
   "$(get churn.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "personal site: files" "personal site" "$(get sanathupadhya.com /)"
+check "personal site: missing page gets the 404 page" "page not found" \
+  "$(get sanathupadhya.com /no/such/page)"
+check "personal site: missing page has status 404" "404" \
+  "$(get sanathupadhya.com /no/such/page -o /dev/null -w '%{http_code}')"
 check "personal site: PDFs not indexed" "x-robots-tag: noindex" \
   "$(get sanathupadhya.com /resume.pdf -I | tr '[:upper:]' '[:lower:]')"
 check "personal site: pages indexed" "200" "$(get sanathupadhya.com / -I | head -1)"
@@ -92,10 +96,6 @@ if grep -qi '^x-robots-tag' <<< "$(get sanathupadhya.com / -I)"; then
   echo "FAIL  personal site: the page itself has X-Robots-Tag"
   fail=1
 fi
-check "personal site: missing page gets the 404 page" "page not found" \
-  "$(get sanathupadhya.com /no/such/page)"
-check "personal site: missing page has status 404" "404" \
-  "$(get sanathupadhya.com /no/such/page -o /dev/null -w '%{http_code}')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \
   "$(get www.sanathupadhya.com '/about?x=1' -I | tr '[:upper:]' '[:lower:]')"
 check "http: redirects to https" "location: https://poker.sanathupadhya.com" \
