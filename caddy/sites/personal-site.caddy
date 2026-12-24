@@ -68,6 +68,12 @@ sanathupadhya.com {
 	# wouldn't see the noindex and could still list its address from the link on the page.
 	@pdf path *.pdf
 	header @pdf X-Robots-Tag "noindex"
+	# Pages, scripts and stylesheets: browsers ask before reusing their copy, and Caddy answers a
+	# quick 304 (from the ETag) when nothing changed. A merged change then shows on a normal
+	# reload. Without this, browsers guessed how long to keep each file and could pair a new
+	# script with an old stylesheet. Fonts, pictures and clips keep the browser's own caching.
+	@pages_and_code path */ *.html *.css *.js
+	header @pages_and_code Cache-Control "no-cache"
 	encode zstd gzip
 
 	# The contact form in the footer (public/index.html in the personal-website repo). Its sender
