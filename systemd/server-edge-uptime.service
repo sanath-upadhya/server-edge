@@ -22,7 +22,9 @@ Nice=10
 MemoryMax=128M
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+# read-only, not yes: the docker command (to find VictoriaMetrics' address) reads root's
+# ~/.docker settings, if any.
+ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

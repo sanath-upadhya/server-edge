@@ -158,7 +158,9 @@ the last 90 days for each app. The numbers are the server's own checks, never vi
 
 - The Hold'em app's Alloy already checks both apps' public addresses every 30 seconds from the
   server (blackbox probes `site`, which is Hold'em, and `churn`) and keeps the answers in its
-  VictoriaMetrics on `127.0.0.1:8428`. That keeps only 30 days.
+  VictoriaMetrics (its `victoriametrics` container, port 8428). That keeps only 30 days. In
+  production that port isn't published on the host, so the job asks Docker for the container's
+  address on the Hold'em network and reads it there.
 - Every hour, `scripts/uptime-history.sh` (timer `server-edge-uptime.timer`) reads the last 28 days
   of those checks and counts, per app and per day (UTC), how many ran and how many passed. It keeps
   the counts in `/var/lib/server-edge-uptime/days.tsv`, for 90 days, so the history outlives
