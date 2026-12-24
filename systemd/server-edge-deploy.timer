@@ -1,0 +1,12 @@
+# Starts server-edge-deploy.service a minute after boot, then a minute after each run ends, so a
+# merge goes live within about a minute and two runs never overlap.
+[Unit]
+Description=server-edge: check for merges to deploy every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
