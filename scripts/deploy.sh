@@ -16,6 +16,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Always this repository's compose file and project, even in a shell where the Hold'em app's
+# `holdem` shortcut has set COMPOSE_FILE (or COMPOSE_PROJECT_NAME) for its own files.
+export COMPOSE_FILE=docker-compose.yml
+unset COMPOSE_PROJECT_NAME
+
 log() { echo "$(date -u +%H:%M:%S) $*"; }
 
 # 1. The new config.

@@ -52,6 +52,14 @@ published ports skip ufw), and its site file forwards there.
 Publishing a change to the personal site itself needs no reload: `git pull` in
 `/opt/personal-website` is enough.
 
+## A shell that ran `holdem`
+
+The Hold'em app's `holdem` shortcut sets `COMPOSE_FILE` to Hold'em's compose files, and that stays
+set after `cd /opt/server-edge`, so a plain `docker compose ...` here then fails with "stat
+/opt/server-edge/docker-compose.prod.yml: no such file or directory". `scripts/deploy.sh` ignores
+it by itself. For commands by hand, run `unset COMPOSE_FILE COMPOSE_PROJECT_NAME` first (or use a
+new shell).
+
 ## Checking it
 
 From anywhere:

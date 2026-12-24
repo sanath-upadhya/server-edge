@@ -9,6 +9,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export COMPOSE_FILE=docker-compose.yml
+unset COMPOSE_PROJECT_NAME
 
 image=$(docker compose config --images)
 work=$(mktemp -d)
