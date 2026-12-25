@@ -1,0 +1,31 @@
+# New York's weather for the skyline on the personal site: runs scripts/weather.sh, which asks the
+# National Weather Service for the latest reading and writes
+# /var/lib/server-edge-weather/public/weather.json. Started by server-edge-weather.timer; see the
+# README.
+#
+#   systemctl start server-edge-weather     fetch now
+#   journalctl -u server-edge-weather       what it read
+[Unit]
+Description=server-edge: New York's weather for the personal site's skyline
+Documentation=https://github.com/sanath-upadhya/server-edge#weather
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/server-edge/scripts/weather.sh
+# /var/lib/server-edge-weather, the only place it may write.
+StateDirectory=server-edge-weather
+StateDirectoryMode=0755
+TimeoutStartSec=5min
+Nice=10
+MemoryMax=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

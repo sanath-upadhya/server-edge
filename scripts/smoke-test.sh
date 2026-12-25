@@ -45,7 +45,8 @@ echo "page not found" > "$work/site/404.html"
 echo "console.log(1)" > "$work/site/app.js"
 echo "body{}" > "$work/site/app.css"
 echo "font" > "$work/site/font.woff2"
-mkdir -p "$work/uptime"
+mkdir -p "$work/uptime" "$work/weather"
+echo '{"sky":"cloudy","fall":"snow"}' > "$work/weather/weather.json"
 echo '{"updated":"2026-12-24T18:05:00Z","days":90,"last":"2026-12-24","apps":{"poker":{},"churn":{}}}' \
   > "$work/uptime/uptime.json"
 
@@ -66,6 +67,7 @@ docker run -d --name "$name" --network host \
   -v "$work/Caddyfile:/etc/caddy/Caddyfile:ro" \
   -v "$work/site:/srv/personal-website:ro" \
   -v "$work/uptime:/srv/uptime:ro" \
+  -v "$work/weather:/srv/weather:ro" \
   "$image" > /dev/null
 
 fail=0
@@ -171,6 +173,13 @@ check "uptime history: only that one file" "page not found" "$(get sanathupadhya
 rm "$work/uptime/uptime.json"
 check "uptime history: before the first run, a 404" "404" \
   "$(get sanathupadhya.com /status/uptime.json -o /dev/null -w '%{http_code}')"
+check "weather: served" '"fall":"snow"' "$(get sanathupadhya.com /weather.json)"
+weather_headers=$(get sanathupadhya.com /weather.json -I | tr '[:upper:]' '[:lower:]')
+check "weather: JSON" "content-type: application/json" "$weather_headers"
+check "weather: cached for 5 minutes" "cache-control: public, max-age=300" "$weather_headers"
+rm "$work/weather/weather.json"
+check "weather: before the first run, an empty answer" "{} 200 application/json" \
+  "$(get sanathupadhya.com /weather.json -w ' %{http_code} %{content_type}')"
 check "www: HSTS and protections" "x-content-type-options: nosniff" \
   "$(get www.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 check "www: redirects" "location: https://sanathupadhya.com/about?x=1" \

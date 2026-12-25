@@ -19,6 +19,9 @@
 #   UPTIME_DIR          where scripts/uptime-history.sh writes uptime.json, served as
 #                       sanathupadhya.com/status/uptime.json (default
 #                       /var/lib/server-edge-uptime/public)
+#   WEATHER_DIR         where scripts/weather.sh writes weather.json, served as
+#                       sanathupadhya.com/weather.json (default
+#                       /var/lib/server-edge-weather/public)
 
 name: server-edge
 
@@ -55,6 +58,8 @@ services:
       # The status page's uptime history (scripts/uptime-history.sh), as /status/uptime.json.
       # The folder, so each hourly file replaces the last; Docker makes it if it isn't there yet.
       - ${UPTIME_DIR:-/var/lib/server-edge-uptime/public}:/srv/uptime:ro
+      # New York's weather for the skyline (scripts/weather.sh), as /weather.json. The same way.
+      - ${WEATHER_DIR:-/var/lib/server-edge-weather/public}:/srv/weather:ro
       - caddy-data:/data
       - caddy-config:/config
 
