@@ -114,6 +114,21 @@ sanathupadhya.com {
 		}
 	}
 
+	# New York's weather for the skyline on the home page. The file is written every 15 minutes by
+	# scripts/weather.sh into /var/lib/server-edge-weather/public, mounted at /srv/weather
+	# (docker-compose.yml). Until the first run there's no file; an empty answer then, rather than
+	# a 404 that would print an error in every visitor's console, and the skyline stays clear.
+	handle /weather.json {
+		root * /srv/weather
+		header Cache-Control "public, max-age=300"
+		@none not file
+		handle @none {
+			header Content-Type application/json
+			respond "{}" 200
+		}
+		file_server
+	}
+
 	file_server
 
 	# An address that isn't a file gets the site's own not-found page (public/404.html in the

@@ -26,7 +26,9 @@ connections.
 | `scripts/auto-deploy-test.sh` | CI: checks `auto-deploy.sh` against local stand-ins for GitHub and the server |
 | `scripts/uptime-history.sh` | On the server, every hour: 90 days of daily uptime for the status page ([Uptime history](#uptime-history)) |
 | `scripts/uptime-history-test.sh` | CI: checks `uptime-history.sh` against a stand-in for VictoriaMetrics |
-| `systemd/` | The timers and services that run `auto-deploy.sh` and `uptime-history.sh` |
+| `scripts/weather.sh` | On the server, every 15 minutes: New York's weather for the skyline on the personal site ([Weather](#weather)) |
+| `scripts/weather-test.sh` | CI: checks `weather.sh` against a stand-in for the weather service |
+| `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh` and `weather.sh` |
 
 Caddy forwards to three local ports: Hold'em on 3000, Churn of Ages on 3200, and the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
 
@@ -199,6 +201,41 @@ it off: `systemctl disable --now server-edge-uptime.timer` (the page then keeps 
 file; delete `/var/lib/server-edge-uptime` to remove the history too).
 
 To test the script without a server: `./scripts/uptime-history-test.sh` (CI runs it too).
+
+## Weather
+
+The skyline on the personal site's home page shows New York's real weather. Every 15 minutes
+`scripts/weather.sh` (timer `server-edge-weather.timer`) asks the US National Weather Service
+(`api.weather.gov`, free, no key) for the latest reading at Central Park, or at LaGuardia, JFK or
+Newark if that one is missing or more than two hours old. It writes a one-line summary to
+`/var/lib/server-edge-weather/public/weather.json`, which Caddy serves as
+`sanathupadhya.com/weather.json` (`docker-compose.yml` mounts that folder at `/srv/weather`).
+Visitors' browsers only ask this site, never the weather service.
+
+If no station answers, the run fails and changes nothing. The page ignores a reading older than
+three hours and shows a clear sky, so a long outage never leaves old rain on the page.
+
+```bash
+systemctl start server-edge-weather                # fetch now
+journalctl -u server-edge-weather -n 5             # what it read, or why it failed
+curl -s https://sanathupadhya.com/weather.json
+```
+
+**Setting it up, once,** as root on the server, after the pull request that adds it is merged and
+Deploy on merge has pulled it (Caddy is recreated once for the new folder, a few seconds without
+HTTPS):
+
+```bash
+cd /opt/server-edge
+cp systemd/server-edge-weather.service systemd/server-edge-weather.timer /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now server-edge-weather.timer
+systemctl start server-edge-weather && journalctl -u server-edge-weather -n 5
+```
+
+The last line should show something like "KNYC: Light Rain (2026-12-25T02:51:00+00:00)." To turn it
+off: `systemctl disable --now server-edge-weather.timer` (the skyline goes back to a clear sky).
+
+To test the script without a server: `./scripts/weather-test.sh` (CI runs it too).
 
 ## A shell that ran `holdem`
 

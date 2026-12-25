@@ -48,6 +48,10 @@ jobs:
         # scripts/uptime-history.sh against a stand-in for VictoriaMetrics.
         run: ./scripts/uptime-history-test.sh
 
+      - name: Weather
+        # scripts/weather.sh against a stand-in for the National Weather Service.
+        run: ./scripts/weather-test.sh
+
       - name: Sites answer
         # Caddy with this config and internal certificates, in front of stand-ins for the apps.
         run: ./scripts/smoke-test.sh

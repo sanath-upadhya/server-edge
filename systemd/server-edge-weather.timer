@@ -1,0 +1,12 @@
+# Starts server-edge-weather.service soon after boot and then every 15 minutes. The weather service
+# has a new reading about once an hour, and more often when the weather changes quickly.
+[Unit]
+Description=server-edge: fetch New York's weather every 15 minutes
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:07/15
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target
