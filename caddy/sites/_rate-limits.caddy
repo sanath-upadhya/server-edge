@@ -1,4 +1,4 @@
-# Per-visitor rate limits, so one address can't flood the server (and the two apps and the
+# Per-visitor rate limits, so one address can't flood the server (and the apps and the
 # contact form behind it, which share its memory and CPU). Only snippets, no site: each site file
 # imports them. The file name starts with "_" so the Caddyfile's import of sites/*.caddy reads it
 # before the files that use it. Stock Caddy has no rate limiter: these use the caddy-ratelimit
@@ -32,6 +32,15 @@
 #     pages   Churn 400 per 5 s  everything else (the game's files). Churn loads about 180 files
 #             Hold'em 200 per 5 s  on every start (its art isn't cached), so two quick reloads
 #                                come to about 360. Hold'em loads a few dozen.
+#
+#   Cricket Predictor, per visitor:
+#     simulate 20 per minute     POST /api/simulate. Each run is seconds of CPU and the
+#                                app runs one at a time; a visitor exploring scenarios
+#                                sends a few a minute. This keeps one address from
+#                                queueing simulations ahead of everyone else.
+#     api     100 per 5 s        the rest of /api/* (next-ball predictions are ~5 ms,
+#                                metadata is cached by the browser).
+#     pages   200 per 5 s        everything else (the app's files, a handful per load).
 #
 #   sanathupadhya.com, per visitor (www.sanathupadhya.com only redirects, and has none):
 #     contact  10 per minute     /api/contact. The sender keeps its own, stricter limits (3 in a
@@ -104,6 +113,55 @@
 
 	# The answer over a limit (with the Retry-After header set above): the apps' own error shape
 	# for the API, a line of text for anything else. Caddy's own, not the app's, and not cached.
+	handle_errors 429 {
+		header Cache-Control no-store
+		@api path /api/*
+		handle @api {
+			header Content-Type application/problem+json
+			respond `{"status":429,"title":"Too Many Requests","detail":"Too many requests from your network. Please wait a few seconds and try again."}` 429
+		}
+		handle {
+			import too_many_requests_text
+		}
+	}
+}
+
+# Cricket Predictor (cricket.caddy): no accounts or sockets, but simulations are
+# CPU-bound, so they get a stricter zone of their own. The 429 answer matches
+# the other apps': JSON for the API, a line of text for anything else.
+(cricket_rate_limits) {
+	rate_limit {
+		zone cricket_simulate {
+			match {
+				method POST
+				path /api/simulate
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 20
+			window 1m
+		}
+		zone cricket_api {
+			match {
+				path /api/*
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 100
+			window 5s
+		}
+		zone cricket_pages {
+			match {
+				not path /api/*
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 200
+			window 5s
+		}
+		sweep_interval 15s
+		disable_metrics
+	}
 	handle_errors 429 {
 		header Cache-Control no-store
 		@api path /api/*
