@@ -1,7 +1,7 @@
 #!/bin/bash
 # Starts Caddy with this repository's site files, in front of stand-ins for the apps, and checks
 # that every name answers as it should. CI runs it; it also runs anywhere with Docker and free
-# ports 18080, 18443, 3000, 3200 and 3300 (not on the server, where those three are the apps'
+# ports 18080, 18443, 3000, 3200, 3300 and 3400 (not on the server, where those are the apps'
 # and the contact form's sender's).
 #
 # It uses the image docker-compose.yml names (Caddy with the rate limit plugin, image/Dockerfile),
@@ -28,8 +28,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Stand-ins: Hold'em on 3000, Churn of Ages on 3200, the personal site's public/ folder.
-for app in poker:3000 churn:3200; do
+# Stand-ins: Hold'em on 3000, Churn of Ages on 3200, Cricket Predictor on 3400, the
+# personal site's public/ folder.
+for app in poker:3000 churn:3200 cricket:3400; do
   mkdir -p "$work/${app%%:*}"
   echo "stand-in ${app%%:*}" > "$work/${app%%:*}/index.html"
   python3 -m http.server "${app##*:}" --bind 127.0.0.1 --directory "$work/${app%%:*}" \
@@ -100,9 +101,12 @@ check "poker: HSTS" "strict-transport-security: max-age=31536000" \
 check "churn: forwards to the app on 3200" "stand-in churn" "$(get churn.sanathupadhya.com /)"
 check "churn: HSTS" "strict-transport-security: max-age=31536000" \
   "$(get churn.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
+check "cricket: forwards to the app on 3400" "stand-in cricket" "$(get cricket.sanathupadhya.com /)"
+check "cricket: HSTS" "strict-transport-security: max-age=31536000" \
+  "$(get cricket.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 # The apps' protections (_app-security-headers.caddy). The stand-ins send none, so Caddy's defaults
 # show; a real app's own values win. Caddy must never add a page policy of its own to an app.
-for app in poker churn; do
+for app in poker churn cricket; do
   app_headers=$(get "$app.sanathupadhya.com" / -I | tr '[:upper:]' '[:lower:]')
   for h in "permissions-policy: camera=()" "x-content-type-options: nosniff" \
     "referrer-policy: strict-origin-when-cross-origin" "x-frame-options: deny"; do
@@ -288,6 +292,14 @@ check "limits: not cached" "cache-control: no-store" "$over"
 check "limits: one app's limit leaves the other alone" "stand-in churn" \
   "$(get churn.sanathupadhya.com /)"
 check "limits: and the personal site" "personal site" "$(get sanathupadhya.com /)"
+
+# Cricket simulations: 20 a minute per visitor, then 429. (The stand-in answers a
+# POST with 501; reaching it at all is what counts.)
+simulate=$(many 25 cricket.sanathupadhya.com /api/simulate -X POST)
+
+check "limits: cricket simulations over 20 a minute are refused" "429" "$simulate"
+
+check "limits: but the first of them got through" "501" "$(head -1 <<< "$simulate")"
 
 status=$(many 40 sanathupadhya.com /status/poker)
 check "limits: status checks over 30 a minute are refused" "429" "$status"
