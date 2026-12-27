@@ -1,0 +1,14 @@
+# Cricket Predictor (repo sanath-upadhya/cricket-predictor, Compose project "cricket" in
+# /opt/cricket). Its container (FastAPI + built React frontend) is published on
+# 127.0.0.1:3400 only (CRICKET_PORT in the app's docker-compose.yml).
+cricket.sanathupadhya.com {
+	header Strict-Transport-Security "max-age=31536000"
+	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
+	import app_security_headers
+	# Per-visitor limits, and the 429 answer over them (_rate-limits.caddy). Simulations
+	# are CPU-bound and serialised in the app, so they get their own stricter zone.
+	import cricket_rate_limits
+	encode zstd gzip
+	# Caddy puts the visitor's address in X-Forwarded-For; the app only logs it.
+	reverse_proxy 127.0.0.1:3400
+}
