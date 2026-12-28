@@ -1,0 +1,13 @@
+# Mind Palace (repo sanath-upadhya/mind-palace, Compose project "mind-palace" in
+# /opt/mind-palace). Its web container (nginx + built React frontend proxying /api/ to Spring Boot)
+# is published on 127.0.0.1:3500 only (MINDPALACE_PORT in the app's docker-compose.prod.yml).
+mind.sanathupadhya.com {
+	header Strict-Transport-Security "max-age=31536000"
+	# Permissions-Policy, and defaults where the app sends none (_app-security-headers.caddy).
+	import app_security_headers
+	# Per-visitor limits, and the 429 answer over them (_rate-limits.caddy).
+	import app_rate_limits mind /api/health 200
+	encode zstd gzip
+	# Caddy puts the visitor's address in X-Forwarded-For; nginx trusts it from 127.0.0.1.
+	reverse_proxy 127.0.0.1:3500
+}
