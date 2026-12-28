@@ -28,8 +28,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Stand-ins: Hold'em on 3000, Churn of Ages on 3200, the personal site's public/ folder.
-for app in poker:3000 churn:3200; do
+# Stand-ins: Hold'em on 3000, Churn of Ages on 3200, Mind Palace on 3500, the personal site's public/ folder.
+for app in poker:3000 churn:3200 mind:3500; do
   mkdir -p "$work/${app%%:*}"
   echo "stand-in ${app%%:*}" > "$work/${app%%:*}/index.html"
   python3 -m http.server "${app##*:}" --bind 127.0.0.1 --directory "$work/${app%%:*}" \
@@ -100,9 +100,12 @@ check "poker: HSTS" "strict-transport-security: max-age=31536000" \
 check "churn: forwards to the app on 3200" "stand-in churn" "$(get churn.sanathupadhya.com /)"
 check "churn: HSTS" "strict-transport-security: max-age=31536000" \
   "$(get churn.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
+check "mind: forwards to the app on 3500" "stand-in mind" "$(get mind.sanathupadhya.com /)"
+check "mind: HSTS" "strict-transport-security: max-age=31536000" \
+  "$(get mind.sanathupadhya.com / -I | tr '[:upper:]' '[:lower:]')"
 # The apps' protections (_app-security-headers.caddy). The stand-ins send none, so Caddy's defaults
 # show; a real app's own values win. Caddy must never add a page policy of its own to an app.
-for app in poker churn; do
+for app in poker churn mind; do
   app_headers=$(get "$app.sanathupadhya.com" / -I | tr '[:upper:]' '[:lower:]')
   for h in "permissions-policy: camera=()" "x-content-type-options: nosniff" \
     "referrer-policy: strict-origin-when-cross-origin" "x-frame-options: deny"; do

@@ -42,6 +42,10 @@
 #                                metadata is cached by the browser).
 #     pages   200 per 5 s        everything else (the app's files, a handful per load).
 #
+#   Mind Palace, per visitor:
+#     api     100 per 5 s        /api/* (graph reads, firing cascades, Active Recall, owner CRUD).
+#     pages   200 per 5 s        everything else (the built React + Canvas bundle).
+#
 #   sanathupadhya.com, per visitor (www.sanathupadhya.com only redirects, and has none):
 #     contact  10 per minute     /api/contact. The sender keeps its own, stricter limits (3 in a
 #                                burst, 10 a day per visitor); this only keeps a flood of posts
@@ -75,7 +79,7 @@
 # ranges from https://www.cloudflare.com/ips/> ; client_ip_headers CF-Connecting-IP }`. The key
 # below ({client_ip}) then follows by itself (and so does the address Caddy passes to the apps).
 
-# An app (Hold'em, Churn of Ages):
+# An app (Hold'em, Churn of Ages, Mind Palace):
 #   import app_rate_limits <zone name prefix> <socket path> <pages per 5 s>
 (app_rate_limits) {
 	rate_limit {

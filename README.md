@@ -7,6 +7,7 @@ Caddy (HTTPS) on ports 80 and 443, in front of every site on the VPS:
 | `poker.sanathupadhya.com` | Texas Hold'em Poker, `127.0.0.1:3000` (repo `texas-hold-em-poker`, `/opt/holdem`) | `caddy/sites/poker.caddy` |
 | `churn.sanathupadhya.com` | Churn of Ages, `127.0.0.1:3200` (repo `churn-of-ages`, `/opt/churn`) | `caddy/sites/churn.caddy` |
 | `cricket.sanathupadhya.com` | Cricket Predictor, `127.0.0.1:3400` (repo `cricket-predictor`, `/opt/cricket`) | `caddy/sites/cricket.caddy` |
+| `mind.sanathupadhya.com` | Mind Palace, `127.0.0.1:3500` (repo `mind-palace`, `/opt/mind-palace`) | `caddy/sites/mind.caddy` |
 | `sanathupadhya.com` (and `www.` redirects there) | static files in `/opt/personal-website/public` (repo `personal-website`) | `caddy/sites/personal-site.caddy` |
 
 Caddy used to live in the Hold'em repo, so every change to it waited for a Hold'em release. Here it
@@ -31,7 +32,7 @@ connections.
 | `scripts/weather-test.sh` | CI: checks `weather.sh` against a stand-in for the weather service |
 | `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh` and `weather.sh` |
 
-Caddy forwards to four local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), and the Cricket Predictor on 3400. The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
+Caddy forwards to five local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), the Cricket Predictor on 3400, and Mind Palace on 3500. The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
 
 Caddy runs on the host's network, so it sees visitors' real addresses (also over IPv6) and ufw
 decides who reaches ports 80 and 443. The apps publish their ports on `127.0.0.1` only, so Caddy
@@ -57,6 +58,8 @@ The numbers, why each one is what it is, and how to change one are in
 | Cricket Predictor: simulations (`POST /api/simulate`) | 20 per minute |
 | Cricket Predictor: the rest of `/api/*` | 100 per 5 seconds |
 | Cricket Predictor's pages and files | 200 per 5 seconds |
+| Mind Palace: `/api/*` | 100 per 5 seconds |
+| Mind Palace's pages and files | 200 per 5 seconds |
 | `sanathupadhya.com/api/contact` | 10 per minute |
 | `sanathupadhya.com/status/*` | 30 per minute |
 | The rest of `sanathupadhya.com` | 200 per 5 seconds |
@@ -259,6 +262,7 @@ curl -sI http://poker.sanathupadhya.com         # 308 to https://
 curl -sI https://churn.sanathupadhya.com        # 200
 
 curl -sI https://cricket.sanathupadhya.com      # 200
+curl -sI https://mind.sanathupadhya.com         # 200
 curl -sI https://sanathupadhya.com              # 200
 curl -sI https://www.sanathupadhya.com          # 308 to https://sanathupadhya.com/
 curl -s https://sanathupadhya.com/status/poker  # {"status":"up"}: the Live dot on the Hold'em card
