@@ -153,4 +153,23 @@ UPTIME_NOW=$((d24 + 90 * 86400 + 60)) "$src/scripts/uptime-history.sh" > /dev/nu
 has '"apps":{"poker":{},"churn":{}}'
 pass "keeps 90 days"
 
+# Switched off on purpose (App controls): those checks aren't counted, passed or not. Churn of
+# Ages is still off (no end time).
+export UPTIME_STATE=$work/state-switch
+json=$work/state-switch/public/uptime.json
+printf 'poker\t%d\t%d\nchurn\t%d\t\n' $((d24 + 20)) $((d24 + 70)) $((d24 + 50)) > "$work/periods.tsv"
+{
+  echo "site,$((d24 + 0)),1"
+  echo "site,$((d24 + 30)),0"
+  echo "site,$((d24 + 60)),0"
+  echo "site,$((d24 + 90)),1"
+  echo "churn,$((d24 + 10)),1"
+  echo "churn,$((d24 + 100)),0"
+} > "$work/export.csv"
+UPTIME_SWITCH_PERIODS=$work/periods.tsv UPTIME_NOW=$now "$src/scripts/uptime-history.sh" > /dev/null \
+  || fail "run with switched-off periods"
+has '"poker":{"2026-12-24":[2,2]}'
+has '"churn":{"2026-12-24":[1,1]}'
+pass "leaves out the times an app was switched off"
+
 echo "All uptime history checks passed."

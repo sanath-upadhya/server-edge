@@ -14,6 +14,10 @@
 #                               (caddy/sites/personal-site.caddy; docker-compose.yml mounts
 #                               $STATE/public there)
 #
+# Times an app was switched off on purpose with App controls (app-switch, see the README) aren't
+# counted at all, neither as passed nor as run: app-switch keeps them in
+# /var/lib/app-switch/off-periods.tsv (app, from, to in Unix seconds; to is empty while still off).
+#
 # A day already kept is replaced only by a count with at least as many checks, so a day that
 # VictoriaMetrics lost (a reset, a restart that wiped it) keeps what was counted before. If
 # VictoriaMetrics can't be reached, nothing is changed and the run fails (journalctl -u
@@ -24,10 +28,13 @@
 # Settings read from the environment (all optional, for tests): UPTIME_VM_URL (default: the
 # address of the Hold'em app's victoriametrics container, from Docker; UPTIME_VM_PROJECT names
 # its Compose project, default holdem, and UPTIME_VM_PORT its port, default 8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
-# to count up to, in Unix seconds; default now).
+# to count up to, in Unix seconds; default now), UPTIME_SWITCH_PERIODS (default
+# /var/lib/app-switch/off-periods.tsv; a missing file means nothing was switched off).
 set -euo pipefail
 
 STATE=${UPTIME_STATE:-/var/lib/server-edge-uptime}
+PERIODS=${UPTIME_SWITCH_PERIODS:-/var/lib/app-switch/off-periods.tsv}
+[ -r "$PERIODS" ] || PERIODS=/dev/null
 NOW=${UPTIME_NOW:-$(date -u +%s)}
 KEEP=90   # days shown on the page, today included
 READ=28   # days read again from VictoriaMetrics each run (it keeps 30)
@@ -82,7 +89,7 @@ touch "$STATE/days.tsv"
 
 # Count, then merge with what's kept. Plain awk (mawk on Debian has no date functions), so days are
 # numbers (Unix seconds / 86400) turned into dates with the usual civil-calendar sums.
-awk -v from="$from" -v today="$today" -v keep="$KEEP" '
+awk -v from="$from" -v today="$today" -v keep="$KEEP" -v now="$NOW" -v periods="$PERIODS" '
   function ymd(d,   z, era, doe, yoe, y, doy, mp, dd, m) {
     z = d + 719468; era = int(z / 146097); doe = z - era * 146097
     yoe = int((doe - int(doe / 1460) + int(doe / 36524) - int(doe / 146096)) / 365)
@@ -92,7 +99,15 @@ awk -v from="$from" -v today="$today" -v keep="$KEEP" '
     if (m <= 2) y++
     return sprintf("%04d-%02d-%02d", y, m, dd)
   }
-  BEGIN { FS = "[\t,]"; oldest = ymd(today - keep + 1) }
+  BEGIN {
+    FS = "[\t,]"; oldest = ymd(today - keep + 1)
+    # Switched off on purpose: app, from, to (empty while still off).
+    while ((getline line < periods) > 0) {
+      split(line, f, "\t")
+      if (f[2] !~ /^[0-9]+$/) continue
+      np++; pa[np] = f[1]; pf[np] = f[2] + 0; pt[np] = (f[3] ~ /^[0-9]+$/) ? f[3] + 0 : now + 0
+    }
+  }
   # What is kept already: app, day, passed, run.
   FILENAME == ARGV[1] {
     if (NF == 4) { old[$1 SUBSEP $2] = $3 SUBSEP $4 }
@@ -106,6 +121,7 @@ awk -v from="$from" -v today="$today" -v keep="$KEEP" '
     if (app == "" || $3 !~ /^[0-9.]+$/ || $2 !~ /^[0-9.]+$/) next
     day = int($2 / 86400)
     if (day < from || day > today) next
+    for (i = 1; i <= np; i++) if (pa[i] == app && $2 + 0 >= pf[i] && $2 + 0 < pt[i]) next
     key = app SUBSEP int($2)
     if (!(key in seen)) { seen[key] = 0; run[app SUBSEP day]++ }
     if ($3 + 0 >= 1 && seen[key] == 0) { seen[key] = 1; passed[app SUBSEP day]++ }

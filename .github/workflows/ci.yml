@@ -38,7 +38,14 @@ jobs:
           exit $status
 
       - name: Scripts
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh app-switch/appctl app-switch/appctl-test.sh
+
+      - name: App controls
+        # app-switch/app-switch.py against stand-ins for appctl and the apps, and appctl against a
+        # stand-in for docker.
+        run: |
+          python3 app-switch/test-app-switch.py
+          ./app-switch/appctl-test.sh
 
       - name: Deploy on merge
         # scripts/auto-deploy.sh against local stand-ins for GitHub and the server.

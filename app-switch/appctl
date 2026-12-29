@@ -1,0 +1,104 @@
+#!/bin/bash
+# The only thing app-switch (app-switch.py) can run as root: start or stop one of four apps, or
+# report how they are. The app-switch user reaches it through sudo, and the sudo rule
+# (app-switch/sudoers) lists each allowed command line in full, so these nine are all it can run:
+#
+#   appctl status
+#   appctl start poker|churn|cricket|mind
+#   appctl stop  poker|churn|cricket|mind
+#
+# Stop is `docker stop` on the app's own web and server containers, found by their Compose
+# labels. Nothing is removed: the containers, images, volumes and databases stay as they are,
+# and `start` brings the same containers back. The databases and backups keep running, so
+# backups don't fail and nothing is lost. Hold'em's monitoring keeps running too: it watches
+# Churn of Ages and the server as well.
+#
+# Every container here has `restart: unless-stopped`, so a stopped one stays stopped after a
+# reboot, until `start`. A new release of an app (its own deploy timer, `up -d`) starts it
+# again; app-switch then sees it running and shows it as on.
+#
+# This file must stay owned by root and writable only by root (it is, in the /opt/server-edge
+# checkout): sudo runs it as root.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+DOCKER=${APPCTL_DOCKER:-docker}   # tests put a stand-in here; sudo resets the environment
+
+# app id -> "compose project|services in start order"
+declare -A APPS=(
+  [poker]="holdem|backend backend-2 frontend"
+  [churn]="churn|server web"
+  [cricket]="cricket|cricket"
+  [mind]="mind-palace|backend web"
+)
+ORDER=(poker churn cricket mind)
+
+usage() { echo "usage: appctl status | appctl start|stop poker|churn|cricket|mind" >&2; exit 2; }
+
+# The containers of one app's services, in start order: "id service state" per line.
+containers() {
+  local project=${APPS[$1]%%|*} services=${APPS[$1]#*|} svc
+  for svc in $services; do
+    "$DOCKER" ps -a --no-trunc \
+      --filter "label=com.docker.compose.project=$project" \
+      --filter "label=com.docker.compose.service=$svc" \
+      --format "{{.ID}} $svc {{.State}}"
+  done
+}
+
+# Memory a container uses now, in bytes, from its cgroup (cgroup v2 with the systemd or cgroupfs
+# layout, or v1); empty if none is there.
+memory() {
+  local f
+  for f in "/sys/fs/cgroup/system.slice/docker-$1.scope/memory.current" "/sys/fs/cgroup/docker/$1/memory.current" \
+           "/sys/fs/cgroup/memory/docker/$1/memory.usage_in_bytes"; do
+    if [ -r "$f" ]; then cat "$f"; return; fi
+  done
+}
+
+status() {
+  local app first=1 id svc state running total mem m
+  # A docker that doesn't answer is a failure, never "nothing running".
+  "$DOCKER" version --format '{{.Server.Version}}' > /dev/null || exit 1
+  printf '{'
+  for app in "${ORDER[@]}"; do
+    running=0; total=0; mem=0
+    while read -r id svc state; do
+      [ -n "$id" ] || continue
+      total=$((total + 1))
+      if [ "$state" = running ]; then
+        running=$((running + 1))
+        m=$(memory "$id")
+        mem=$((mem + ${m:-0}))
+      fi
+    done < <(containers "$app")
+    [ $first = 1 ] || printf ','
+    first=0
+    printf '"%s":{"running":%d,"total":%d,"memory":%d}' "$app" "$running" "$total" "$mem"
+  done
+  printf '}\n'
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in
+  status)
+    [ $# -eq 1 ] || usage
+    status
+    ;;
+  start|stop)
+    [ $# -eq 2 ] && [ -n "${APPS[$2]+x}" ] || usage
+    mapfile -t ids < <(containers "$2" | awk '{print $1}')
+    if [ ${#ids[@]} -eq 0 ]; then
+      echo "No containers for $2: it was never started with docker compose up." >&2
+      exit 1
+    fi
+    if [ "$1" = start ]; then
+      "$DOCKER" start "${ids[@]}" > /dev/null
+    else
+      # The web container first, so visitors aren't sent to a server that's stopping.
+      mapfile -t rev < <(printf '%s\n' "${ids[@]}" | tac)
+      "$DOCKER" stop "${rev[@]}" > /dev/null
+    fi
+    echo "$1 $2: ${#ids[@]} containers"
+    ;;
+  *) usage ;;
+esac
