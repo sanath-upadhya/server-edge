@@ -161,6 +161,8 @@ class AppSwitchTest(unittest.TestCase):
     def test_5_switch_off_then_on(self):
         code, body = call("POST", "/api/apps/cricket/stop", token=TOKEN)
         self.assertEqual((code, body["state"]), (202, "stopping"))
+        with open(os.path.join(self.state, "off.json")) as f:
+            self.assertIn("cricket", json.load(f), "listed before the stop, for the deploy timers")
         self.assertTrue(wait_for(lambda: call("GET", "/api/apps/state")[1]["apps"]["cricket"] == "off"))
         self.assertTrue(wait_for(lambda: call("GET", "/api/apps", token=TOKEN)[1]["apps"][2]["state"] == "off"))
         self.assertEqual(self.metric("cricket"), 1)

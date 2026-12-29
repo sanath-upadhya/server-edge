@@ -14,8 +14,9 @@
 # Churn of Ages and the server as well.
 #
 # Every container here has `restart: unless-stopped`, so a stopped one stays stopped after a
-# reboot, until `start`. A new release of an app (its own deploy timer, `up -d`) starts it
-# again; app-switch then sees it running and shows it as on.
+# reboot, until `start`. The Cricket Predictor's and Mind Palace's deploy timers skip an app
+# listed in /var/lib/app-switch/off.json. A deploy run by hand (`up -d`) starts it again;
+# app-switch then sees it running and shows it as on.
 #
 # This file must stay owned by root and writable only by root (it is, in the /opt/server-edge
 # checkout): sudo runs it as root.

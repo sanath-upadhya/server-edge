@@ -22,7 +22,9 @@ from one address within 15 minutes and that address is refused for 15 minutes. C
 limits each visitor to 30 requests a minute here (caddy/sites/_rate-limits.caddy).
 
 What it keeps, in APP_SWITCH_STATE (default /var/lib/app-switch):
-    off.json                 the apps switched off here, and since when
+    off.json                 the apps switched off here (from the moment a stop begins), and
+                             since when; the Cricket Predictor's and Mind Palace's own deploy
+                             timers skip an app listed here, so they don't start it again
     off-periods.tsv          app, from, to (Unix seconds; to is empty while still off), for
                              scripts/uptime-history.sh, which leaves those times out of the
                              status page's uptime bars
@@ -239,10 +241,11 @@ def run_switch(app, to_on):
                     problem[app] = "Started, but its health check hasn't answered yet."
         else:
             with lock:
-                switched_off(app, time.time())
                 add_log(app, "off", "stopped")
-    except Exception as e:  # appctl failed or timed out: say so on the page, change nothing else
+    except Exception as e:  # appctl failed or timed out: say so on the page
         with lock:
+            if not to_on:
+                switched_on(app, time.time())  # it may still be running: don't call it off
             problem[app] = "Couldn't %s it: %s" % ("start" if to_on else "stop", e)
             add_log(app, "on" if to_on else "off", "failed: %s" % e)
     finally:
@@ -374,6 +377,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(409, {"status": "busy", "state": busy[app]})
             busy[app] = "starting" if action == "start" else "stopping"
             problem.pop(app, None)
+            if action == "stop":
+                # Marked off before the stop begins, so the Cricket Predictor's and Mind Palace's
+                # own deploy timers (which skip an app listed in off.json) can't catch it half
+                # stopped and start it again.
+                switched_off(app, time.time())
         threading.Thread(target=run_switch, args=(app, action == "start"), daemon=True).start()
         self.send(202, {"status": "accepted", "state": busy[app]})
 

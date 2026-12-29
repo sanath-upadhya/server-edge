@@ -267,9 +267,12 @@ databases, backups and Hold'em's monitoring keep running, so no data is lost and
 | Cricket Predictor | `cricket`: `cricket` | `127.0.0.1:3400/api/healthz` |
 | Mind Palace | `mind-palace`: `web`, `backend` | `127.0.0.1:3500/health` |
 
-The containers have `restart: unless-stopped`, so a switched-off app stays off after a reboot. A
-new release of an app (its own deploy, `up -d`) starts it again; App controls then sees it
-running and shows it as on.
+The containers have `restart: unless-stopped`, so a switched-off app stays off after a reboot. The
+Cricket Predictor's and Mind Palace's own deploy timers, which run every 5 minutes, skip an app
+listed in `/var/lib/app-switch/off.json` (their repos' `deploy/auto-deploy.sh`), so they don't
+start it again; once it's switched back on, their next run deploys any newer release. A deploy
+you run yourself (Hold'em's or Churn of Ages' `deploy.sh`, or `up -d` by hand) starts the app;
+App controls then sees it running and shows it as on.
 
 **Safety.**
 
