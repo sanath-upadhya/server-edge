@@ -78,6 +78,10 @@ now=$((d24 + 18 * 3600))
   echo "site,$((d23 + 90)),0"
   echo "\"churn\",$((d23 + 10)),1"
   echo "churn,$((d23 + 40)),1"
+  # Dec 23: Cricket Predictor 1 of 2; today Mind Palace 1 of 1.
+  echo "cricket,$((d23 + 5)),1"
+  echo "cricket,$((d23 + 35)),0"
+  echo "mind,$((d24 + 15)),1"
   # Today: one moment from two series, one failed and one passed: counts once, as passed.
   echo "site,$((d24 + 0)),0"
   echo "site,$((d24 + 0)),1"
@@ -94,16 +98,18 @@ has '"last":"2026-12-24"'
 has '"days":90'
 has '"poker":{"2026-12-22":[4,4],"2026-12-23":[3,4],"2026-12-24":[2,2]}'
 has '"churn":{"2026-12-23":[2,2]}'
+has '"cricket":{"2026-12-23":[1,2]}'
+has '"mind":{"2026-12-24":[1,1]}'
 python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$json" || fail "uptime.json isn't valid JSON"
 pass "counts checks per app and day, once per moment, and ignores the rest"
 
 req=$(cat "$work/request")
-grep -qxF 'match[]=probe_success{job="probe",probe=~"site|churn"}' <<< "$req" \
+grep -qxF 'match[]=probe_success{job="probe",probe=~"site|churn|cricket|mind"}' <<< "$req" \
   || fail "asks for the wrong series: $req"
 grep -qxF "start=$((d24 - 28 * 86400))" <<< "$req" || fail "should read from midnight 28 days ago: $req"
 grep -qx '/api/v1/export/csv' <<< "$req" || fail "wrong path: $req"
 grep -qxF "format=probe,__timestamp__:unix_s,__value__" <<< "$req" || fail "wrong format: $req"
-pass "reads the last 28 days of the two probes"
+pass "reads the last 28 days of the four app probes"
 
 # Two days later VictoriaMetrics has lost Dec 22 and has fewer checks for Dec 23: what was counted
 # stays; Dec 24 grows.
@@ -150,14 +156,14 @@ UPTIME_NOW=$((d23 + 89 * 86400 + 60)) "$src/scripts/uptime-history.sh" > /dev/nu
 hasnt '2026-12-22'
 has '"2026-12-23":[3,4]'
 UPTIME_NOW=$((d24 + 90 * 86400 + 60)) "$src/scripts/uptime-history.sh" > /dev/null || fail "later run"
-has '"apps":{"poker":{},"churn":{}}'
+has '"apps":{"poker":{},"churn":{},"cricket":{},"mind":{}}'
 pass "keeps 90 days"
 
 # Switched off on purpose (App controls): those checks aren't counted, passed or not. Churn of
 # Ages is still off (no end time).
 export UPTIME_STATE=$work/state-switch
 json=$work/state-switch/public/uptime.json
-printf 'poker\t%d\t%d\nchurn\t%d\t\n' $((d24 + 20)) $((d24 + 70)) $((d24 + 50)) > "$work/periods.tsv"
+printf 'poker\t%d\t%d\nchurn\t%d\t\nmind\t%d\t\n' $((d24 + 20)) $((d24 + 70)) $((d24 + 50)) $((d24 + 30)) > "$work/periods.tsv"
 {
   echo "site,$((d24 + 0)),1"
   echo "site,$((d24 + 30)),0"
@@ -165,11 +171,14 @@ printf 'poker\t%d\t%d\nchurn\t%d\t\n' $((d24 + 20)) $((d24 + 70)) $((d24 + 50)) 
   echo "site,$((d24 + 90)),1"
   echo "churn,$((d24 + 10)),1"
   echo "churn,$((d24 + 100)),0"
+  echo "mind,$((d24 + 10)),1"
+  echo "mind,$((d24 + 40)),0"
 } > "$work/export.csv"
 UPTIME_SWITCH_PERIODS=$work/periods.tsv UPTIME_NOW=$now "$src/scripts/uptime-history.sh" > /dev/null \
   || fail "run with switched-off periods"
 has '"poker":{"2026-12-24":[2,2]}'
 has '"churn":{"2026-12-24":[1,1]}'
+has '"mind":{"2026-12-24":[1,1]}'
 pass "leaves out the times an app was switched off"
 
 echo "All uptime history checks passed."
