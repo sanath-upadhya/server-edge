@@ -4,7 +4,8 @@
 # this checkout (/opt/server-edge). See the README, "Uptime history".
 #
 # Where the numbers come from: the Hold'em app's Alloy checks both apps' public addresses every
-# 30 seconds from the server itself (blackbox probes "site", which is Hold'em, and "churn") and
+# 30 seconds from the server itself (blackbox probes "site", which is Hold'em, "churn", "cricket"
+# and "mind"; the last two need PROBE_CRICKET_URL and PROBE_MIND_URL in /etc/holdem/holdem.env) and
 # keeps the answers in its VictoriaMetrics (container victoriametrics, port 8428, not published). That keeps only 30 days, so each run
 # reads the last 28 days from it, counts per app and per day (UTC) how many checks ran and how many
 # passed, and keeps those counts here, for 90 days. Nothing about visitors is read or kept.
@@ -75,10 +76,10 @@ vm_url() {
 }
 VM=$(vm_url) || exit 1
 
-# Every check of both apps since midnight (UTC) READ days ago, as "probe,unix seconds,0 or 1".
+# Every check of every app since midnight (UTC) READ days ago, as "probe,unix seconds,0 or 1".
 if ! curl -fsS --noproxy '*' --max-time 120 "$VM/api/v1/export/csv" \
     --data-urlencode 'format=probe,__timestamp__:unix_s,__value__' \
-    --data-urlencode 'match[]=probe_success{job="probe",probe=~"site|churn"}' \
+    --data-urlencode 'match[]=probe_success{job="probe",probe=~"site|churn|cricket|mind"}' \
     --data-urlencode "start=$((from * 86400))" \
     --data-urlencode "end=$NOW" > "$export_csv"; then
   echo "Can't read the checks from VictoriaMetrics at $VM (is the Hold'em app's monitoring up?); nothing changed." >&2
@@ -117,7 +118,7 @@ awk -v from="$from" -v today="$today" -v keep="$KEEP" -v now="$NOW" -v periods="
   # moment counts once, and as passed if any of its answers passed.
   {
     gsub(/["\r]/, "")
-    app = $1 == "site" ? "poker" : ($1 == "churn" ? "churn" : "")
+    app = $1 == "site" ? "poker" : ($1 ~ /^(churn|cricket|mind)$/ ? $1 : "")
     if (app == "" || $3 !~ /^[0-9.]+$/ || $2 !~ /^[0-9.]+$/) next
     day = int($2 / 86400)
     if (day < from || day > today) next
@@ -142,11 +143,12 @@ awk -v from="$from" -v today="$today" -v keep="$KEEP" -v now="$NOW" -v periods="
 # The page's file. "last" is today on the server (UTC), so the page doesn't go by the visitor's
 # clock; each day is [checks passed, checks run].
 awk -v updated="$(date -u -d "@$NOW" +%Y-%m-%dT%H:%M:%SZ)" -v keep="$KEEP" '
-  BEGIN { FS = "\t"; n["poker"] = 0; n["churn"] = 0 }
+  BEGIN { FS = "\t"; n["poker"] = 0; n["churn"] = 0; n["cricket"] = 0; n["mind"] = 0 }
   { line[$1] = line[$1] (n[$1]++ ? "," : "") sprintf("\"%s\":[%d,%d]", $2, $3, $4) }
   END {
     printf "{\"updated\":\"%s\",\"days\":%d,\"last\":\"%s\",\"apps\":{", updated, keep, substr(updated, 1, 10)
-    printf "\"poker\":{%s},\"churn\":{%s}}}\n", line["poker"], line["churn"]
+    printf "\"poker\":{%s},\"churn\":{%s},\"cricket\":{%s},\"mind\":{%s}}}\n", \
+      line["poker"], line["churn"], line["cricket"], line["mind"]
   }
 ' "$STATE/.days.tsv.new" > "$STATE/.uptime.json.new"
 

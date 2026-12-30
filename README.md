@@ -166,8 +166,10 @@ To test the script without a server: `./scripts/auto-deploy-test.sh` (CI runs it
 The status page (`sanathupadhya.com/status/`, in the personal-website repo) shows a bar per day for
 the last 90 days for each app. The numbers are the server's own checks, never visitor data:
 
-- The Hold'em app's Alloy already checks both apps' public addresses every 30 seconds from the
-  server (blackbox probes `site`, which is Hold'em, and `churn`) and keeps the answers in its
+- The Hold'em app's Alloy already checks the apps' public addresses every 30 seconds from the
+  server (blackbox probes `site`, which is Hold'em, `churn`, `cricket` and `mind`; Cricket
+  Predictor and Mind Palace are probed only once `PROBE_CRICKET_URL` and `PROBE_MIND_URL` are set
+  in `/etc/holdem/holdem.env` and Hold'em is redeployed) and keeps the answers in its
   VictoriaMetrics (its `victoriametrics` container, port 8428). That keeps only 30 days. In
   production that port isn't published on the host, so the job asks Docker for the container's
   address on the Hold'em network and reads it there.
