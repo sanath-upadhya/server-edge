@@ -30,9 +30,10 @@ connections.
 | `scripts/uptime-history-test.sh` | CI: checks `uptime-history.sh` against a stand-in for VictoriaMetrics |
 | `scripts/weather.sh` | On the server, every 15 minutes: New York's weather for the skyline on the personal site ([Weather](#weather)) |
 | `scripts/weather-test.sh` | CI: checks `weather.sh` against a stand-in for the weather service |
-| `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh` and `weather.sh` |
+| `app-switch/` | App controls: the small service that switches the four apps on and off, its root helper `appctl`, its sudo rule and its tests ([App controls](#app-controls)) |
+| `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh`, `weather.sh` and App controls |
 
-Caddy forwards to five local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), the Cricket Predictor on 3400, and Mind Palace on 3500. The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
+Caddy forwards to six local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), the Cricket Predictor on 3400, Mind Palace on 3500, and App controls on 3600 (`sanathupadhya.com/api/apps`, [App controls](#app-controls)). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
 
 Caddy runs on the host's network, so it sees visitors' real addresses (also over IPv6) and ufw
 decides who reaches ports 80 and 443. The apps publish their ports on `127.0.0.1` only, so Caddy
@@ -179,6 +180,9 @@ the last 90 days for each app. The numbers are the server's own checks, never vi
   as `sanathupadhya.com/status/uptime.json` (`docker-compose.yml` mounts that folder at
   `/srv/uptime`). It's a few KB.
 
+Times an app was switched off with [App controls](#app-controls) aren't counted at all, neither as
+passed nor as run, so a planned stop doesn't show as downtime.
+
 If VictoriaMetrics can't be reached, the run fails and changes nothing; the page keeps the last
 file. The first run fills in the days VictoriaMetrics still has (up to 28), so the bars start
 with about four weeks of history and grow to 90 days. Days with no checks at all (before that, or
@@ -244,6 +248,106 @@ off: `systemctl disable --now server-edge-weather.timer` (the skyline goes back 
 
 To test the script without a server: `./scripts/weather-test.sh` (CI runs it too).
 
+## App controls
+
+`sanathupadhya.com/controls/` (in the personal-website repo) lets Sanath switch the four apps
+(Hold'em, Churn of Ages, the Cricket Predictor and Mind Palace) on and off, to free memory on the
+server. The website itself stays on. The page is plain files, so it talks to one small service
+here, `app-switch/app-switch.py` (Python's standard library only, about 15 MB), which Caddy
+forwards `sanathupadhya.com/api/apps` to.
+
+**What switching does.** Off is `docker stop` on the app's own web and server containers; on is
+`docker start` on the same containers. Nothing is removed, rebuilt or updated, and the
+databases, backups and Hold'em's monitoring keep running, so no data is lost and no backup fails.
+
+| App | Stopped (Compose project: services) | Health check after a start |
+|---|---|---|
+| Hold'em | `holdem`: `frontend`, `backend-2`, `backend` | `127.0.0.1:3000/health` |
+| Churn of Ages | `churn`: `web`, `server` | `127.0.0.1:3200/health` |
+| Cricket Predictor | `cricket`: `cricket` | `127.0.0.1:3400/api/healthz` |
+| Mind Palace | `mind-palace`: `web`, `backend` | `127.0.0.1:3500/health` |
+
+The containers have `restart: unless-stopped`, so a switched-off app stays off after a reboot. The
+Cricket Predictor's and Mind Palace's own deploy timers, which run every 5 minutes, skip an app
+listed in `/var/lib/app-switch/off.json` (their repos' `deploy/auto-deploy.sh`), so they don't
+start it again; once it's switched back on, their next run deploys any newer release. A deploy
+you run yourself (Hold'em's or Churn of Ages' `deploy.sh`, or `up -d` by hand) starts the app;
+App controls then sees it running and shows it as on.
+
+**Safety.**
+
+- `app-switch` runs as its own plain user, `app-switch`, with no Docker access. The one thing it
+  can run as root is `app-switch/appctl`, through sudo, and `app-switch/sudoers` allows exactly
+  nine command lines: `appctl status`, and `appctl start|stop` for each of the four apps. Any
+  other app, action or extra word is refused by sudo before `appctl` runs.
+- `appctl` must stay owned by root and writable only by root (it is, in this checkout).
+- Every start and stop needs the owner's token in `Authorization: Bearer ...`. The server keeps
+  only its SHA-256, in `/etc/app-switch/token.sha256` (root:app-switch, 0640), compared in
+  constant time, as Mind Palace does. Five wrong tokens from one address within 15 minutes and
+  that address is refused for 15 minutes; Caddy also allows each visitor 30 requests a minute
+  here. It listens on `127.0.0.1:3600` only.
+- One switch at a time per app. Every switch is logged (`journalctl -u app-switch` and
+  `/var/lib/app-switch/log.tsv`) and the page shows the latest ones.
+- `GET /api/apps/state` is public and says only which apps are switched off, for the app cards
+  and the status page. Memory use, the log and the buttons need the token.
+
+**Switched off isn't down.** An app switched off here shows as Offline (amber) on the home page
+and the status page, not Down. `scripts/uptime-history.sh` leaves those times out of the uptime
+bars (`/var/lib/app-switch/off-periods.tsv`). And `app-switch` writes
+`/var/lib/app-switch/metrics/app_switch.prom` (`app_switched_off{app="poker"} 1` while it's
+off), which the Hold'em app's Alloy reads, so its "Site not answering", backend and "Churn of Ages
+not answering" alerts stay quiet for an app that's off on purpose (that part is in the Hold'em
+repo, and goes live with its next release). A crash still shows as Down and still alerts.
+
+```bash
+systemctl status app-switch                   # running?
+journalctl -u app-switch -n 50                # every switch, and anything that failed
+cat /var/lib/app-switch/off.json              # what's switched off now
+sudo -u app-switch sudo -n /opt/server-edge/app-switch/appctl status   # what it sees
+```
+
+**Setting it up, once,** as root on the server, after the pull request that adds it is merged and
+Deploy on merge has pulled it (`journalctl -u server-edge-deploy -n 5`):
+
+1. Python 3 (`python3 --version`; if it's missing, `apt install python3`), the user, and the sudo
+   rule (`visudo` checks it before it's used):
+
+   ```bash
+   useradd --system --no-create-home --shell /usr/sbin/nologin app-switch
+   cd /opt/server-edge
+   visudo -cf app-switch/sudoers && install -m 0440 -o root -g root app-switch/sudoers /etc/sudoers.d/app-switch
+   stat -c '%U %a' app-switch/appctl             # should say: root 755
+   ```
+
+2. The token. This makes a new one, prints it once and keeps only its SHA-256. Save it in your
+   password manager; it's what you type on the App controls page:
+
+   ```bash
+   mkdir -p /etc/app-switch
+   token=$(openssl rand -base64 32); echo "Your App controls token: $token"
+   printf %s "$token" | sha256sum | cut -d' ' -f1 > /etc/app-switch/token.sha256; unset token
+   chown root:app-switch /etc/app-switch/token.sha256 && chmod 640 /etc/app-switch/token.sha256
+   ```
+
+   To change it later, run the same lines again; it takes effect at once.
+
+3. Start it and check:
+
+   ```bash
+   cp systemd/app-switch.service /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now app-switch
+   curl -s http://127.0.0.1:3600/api/apps/state     # {"apps": {"poker": "on", ...}}
+   ```
+
+After a later change to `app-switch.py`, Deploy on merge pulls it but doesn't restart the
+service: run `systemctl restart app-switch`. After a change to `app-switch/sudoers` or
+`systemd/app-switch.service`, install it again as above. To turn it off:
+`systemctl disable --now app-switch` (the page then says it can't reach the switch, and the
+cards go back to the plain checks).
+
+To test it without a server: `python3 app-switch/test-app-switch.py` and
+`./app-switch/appctl-test.sh` (CI runs both).
+
 ## A shell that ran `holdem`
 
 The Hold'em app's `holdem` shortcut sets `COMPOSE_FILE` to Hold'em's compose files, and that stays
@@ -267,6 +371,9 @@ curl -sI https://sanathupadhya.com              # 200
 curl -sI https://www.sanathupadhya.com          # 308 to https://sanathupadhya.com/
 curl -s https://sanathupadhya.com/status/poker  # {"status":"up"}: the Live dot on the Hold'em card
 curl -s https://sanathupadhya.com/status/churn  # {"status":"up"}: the same for Churn of Ages
+curl -s https://sanathupadhya.com/status/cricket  # the same for the Cricket Predictor
+curl -s https://sanathupadhya.com/status/mind   # the same for Mind Palace
+curl -s https://sanathupadhya.com/api/apps/state  # which apps are switched off (App controls)
 curl -s https://sanathupadhya.com/status/uptime.json  # 90 days of daily uptime (Uptime history)
 ```
 

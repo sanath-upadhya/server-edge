@@ -24,15 +24,16 @@
 	}
 }
 
-# Up or down for the Live dots on the Hold'em and Churn of Ages cards (public/index.html in the
-# personal-website repo). The page asks its own site (/status/poker, /status/churn), so it needs
-# no cross-site request, no CORS and no change to connect-src above. Caddy asks the app's own
-# /health (each app's nginx forwards it to the backend's /actuator/health) and throws the answer
+# Up or down for the Live dots on the app cards (public/index.html in the
+# personal-website repo). The page asks its own site (/status/poker, /status/churn, /status/cricket,
+# /status/mind), so it needs no cross-site request, no CORS and no change to connect-src above.
+# Caddy asks the app's own health check (the path in the third argument: /health, which each
+# app's nginx forwards to its backend, or the Cricket Predictor's /api/healthz) and throws the answer
 # away: the visitor gets {"status":"up"} or {"status":"down"} and nothing else, no upstream
 # headers, timings or error text. Always status 200, so a down app doesn't print an error in the
 # visitor's console. No cookies or credentials go to the app.
 (app_status) {
-	rewrite * /health
+	rewrite * {args[2]}
 	reverse_proxy {args[0]} {
 		header_up Host {args[1]}
 		header_up -Cookie
@@ -95,11 +96,37 @@ sanathupadhya.com {
 		}
 	}
 
+	# import app_status <the app's local address> <its name> <its health check's path>
 	handle /status/poker {
-		import app_status 127.0.0.1:3000 poker.sanathupadhya.com
+		import app_status 127.0.0.1:3000 poker.sanathupadhya.com /health
 	}
 	handle /status/churn {
-		import app_status 127.0.0.1:3200 churn.sanathupadhya.com
+		import app_status 127.0.0.1:3200 churn.sanathupadhya.com /health
+	}
+	handle /status/cricket {
+		import app_status 127.0.0.1:3400 cricket.sanathupadhya.com /api/healthz
+	}
+	handle /status/mind {
+		import app_status 127.0.0.1:3500 mind.sanathupadhya.com /health
+	}
+
+	# App controls (public/controls/ in the personal-website repo): the owner's switch for the
+	# four apps, app-switch/app-switch.py in this repo, on 127.0.0.1:3600. /api/apps/state is
+	# public (which apps are switched off, for the cards and the status page); everything else
+	# there needs the owner's token, which app-switch checks itself, so Authorization goes
+	# through. No cookies; nothing it's sent is bigger than a header.
+	@app_controls path /api/apps /api/apps/*
+	handle @app_controls {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy 127.0.0.1:3600 {
+			header_up -Cookie
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 40s
+			}
+		}
 	}
 
 	# 90 days of daily uptime for both apps, for the status page's bars. The file is written every
@@ -170,6 +197,14 @@ sanathupadhya.com {
 		@status path /status/*
 		handle @status {
 			import app_status_answer down
+		}
+		# app-switch isn't running: the cards and the status page then show what the checks say,
+		# and the App controls page says it can't reach the switch.
+		@apps path /api/apps /api/apps/*
+		handle @apps {
+			header Content-Type application/json
+			header Cache-Control no-store
+			respond `{"status":"unavailable"}` 503
 		}
 		# The contact form's sender isn't running: the page's script (which asks for JSON) says the
 		# form is unavailable; a browser without the script goes to the "not sent" page.

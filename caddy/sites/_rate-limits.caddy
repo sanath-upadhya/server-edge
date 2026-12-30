@@ -51,11 +51,16 @@
 #                                burst, 10 a day per visitor); this only keeps a flood of posts
 #                                away from it. Over the limit, the form's script shows its usual
 #                                "You've sent a few messages in a short time" note.
-#     status   30 per minute     /status/poker and /status/churn. Each one asks an app's health
-#                                check, which asks its database. The home page asks each once,
+#     status   30 per minute     /status/poker, /status/churn, /status/cricket and /status/mind.
+#                                Each one asks an app's health check, which asks its database. The home page asks each once,
 #                                the status page once a minute. Over the limit, the dots show
 #                                "couldn't check", never "down". Also /status/uptime.json, a
 #                                small file the status page reads once.
+#     apps     30 per minute     /api/apps and /api/apps/* (App controls, app-switch). The home
+#                                page and the status page ask /api/apps/state once a load; the
+#                                App controls page asks every 3 seconds only while an app is
+#                                starting or stopping. app-switch also refuses an address for 15
+#                                minutes after five wrong tokens.
 #     pages    200 per 5 s       everything else. A page and its files are about 20 requests.
 #
 # To change a limit, edit its events (how many) or window (over how long) below, or the pages
@@ -201,9 +206,18 @@
 			events 30
 			window 1m
 		}
+		zone site_apps {
+			match {
+				path /api/apps /api/apps/*
+			}
+			key {client_ip}
+			ipv6_prefix 56
+			events 30
+			window 1m
+		}
 		zone site_pages {
 			match {
-				not path /api/contact /status/*
+				not path /api/contact /status/* /api/apps /api/apps/*
 			}
 			key {client_ip}
 			ipv6_prefix 56

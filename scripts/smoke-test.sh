@@ -1,8 +1,8 @@
 #!/bin/bash
 # Starts Caddy with this repository's site files, in front of stand-ins for the apps, and checks
 # that every name answers as it should. CI runs it; it also runs anywhere with Docker and free
-# ports 18080, 18443, 3000, 3200 and 3300 (not on the server, where those three are the apps'
-# and the contact form's sender's).
+# ports 18080, 18443, 3000, 3200, 3300, 3400, 3500 and 3600 (not on the server, where those are
+# the apps', the contact form's sender's and App controls').
 #
 # It uses the image docker-compose.yml names (Caddy with the rate limit plugin, image/Dockerfile),
 # and builds it first if it isn't there: `docker compose build caddy` rebuilds it after a change.
@@ -36,8 +36,10 @@ for app in poker:3000 churn:3200 mind:3500; do
     > /dev/null 2>&1 &
   pids+=("$!")
 done
-# Hold'em's stand-in answers /health; Churn's has none (a 404), so it counts as down.
+# Hold'em's and Mind Palace's stand-ins answer /health; Churn's has none (a 404), so it counts as
+# down. Nothing listens on 3400, so the Cricket Predictor is down too.
 echo '{"status":"UP","components":{"db":"detail"}}' > "$work/poker/health"
+echo '{"status":"UP"}' > "$work/mind/health"
 mkdir -p "$work/site"
 echo "personal site" > "$work/site/index.html"
 echo "%PDF-1.4" > "$work/site/resume.pdf"
@@ -244,6 +246,51 @@ check "contact: posts over 16 KB are refused" "413" \
 check "contact: only /api/contact goes to the sender" "page not found" \
   "$(get sanathupadhya.com /api/other)"
 
+# The other two apps' status checks.
+check "status: mind up" '{"status":"up"}' "$(get sanathupadhya.com /status/mind)"
+check "status: cricket down when nothing answers" '{"status":"down"}' "$(get sanathupadhya.com /status/cricket)"
+
+# App controls (/api/apps, app-switch on 3600). First with nothing there.
+check "apps: switch down, unavailable" '{"status":"unavailable"}' "$(get sanathupadhya.com /api/apps/state)"
+check "apps: switch down, status 503" "503" \
+  "$(get sanathupadhya.com /api/apps/state -o /dev/null -w '%{http_code}')"
+# Then a stand-in that answers with what it was sent.
+cat > "$work/switch.py" <<'PY'
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        out = json.dumps({"path": self.path, "method": self.command,
+                          "cookie": self.headers.get("Cookie"),
+                          "auth": self.headers.get("Authorization"),
+                          "xff": self.headers.get("X-Forwarded-For")}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+    do_GET = do_POST = answer
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", 3600), H).serve_forever()
+PY
+python3 "$work/switch.py" &
+pids+=("$!")
+for _ in $(seq 1 20); do
+  curl -s --noproxy "*" -o /dev/null http://127.0.0.1:3600/ 2> /dev/null && break
+  sleep 0.2
+done
+check "apps: forwards the public state" '"path": "/api/apps/state"' "$(get sanathupadhya.com /api/apps/state)"
+answer=$(get sanathupadhya.com /api/apps/poker/stop -X POST -H "Authorization: Bearer t0ken" \
+  -H "Cookie: session=secret" -H "X-Forwarded-For: 198.51.100.66")
+check "apps: forwards a switch" '"method": "POST"' "$answer"
+check "apps: the owner's token reaches the switch" '"auth": "Bearer t0ken"' "$answer"
+check "apps: no cookies reach the switch" '"cookie": null' "$answer"
+check "apps: the visitor's address, set by Caddy" '"xff": "127.0.0.1"' "$answer"
+check "apps: bodies over 1 KB are refused" "413" \
+  "$(head -c 4000 /dev/zero | tr '\0' 'x' | get sanathupadhya.com /api/apps/poker/stop -X POST --data-binary @- -o /dev/null -w '%{http_code}')"
+check "apps: page protections on its answers" "x-content-type-options: nosniff" \
+  "$(get sanathupadhya.com /api/apps/state -D - -o /dev/null | tr '[:upper:]' '[:lower:]')"
+
 # Rate limits (_rate-limits.caddy). Every request here comes from 127.0.0.1, one visitor, so each
 # check runs a zone up to its limit and looks at the answer after it. Last, because a used-up zone
 # stays used up for its window.
@@ -302,6 +349,10 @@ check "limits: the form's script gets its usual slow-down note" '{"status":"slow
   "$(post -H "Accept: application/json" --data "name=a")"
 check "limits: a browser without the script goes to the not-sent page" \
   "location: /contact/not-sent/" "$(post --data "name=a" -D - -o /dev/null | tr '[:upper:]' '[:lower:]')"
+
+apps=$(many 40 sanathupadhya.com /api/apps/state)
+check "limits: App controls over 30 a minute are refused" "429" "$apps"
+check "limits: but the first of them got through" "200" "$(head -1 <<< "$apps")"
 
 if [ "$fail" != 0 ]; then
   echo "Caddy's log:"

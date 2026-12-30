@@ -1,0 +1,39 @@
+# App controls: app-switch/app-switch.py on 127.0.0.1:3600, which Caddy forwards
+# sanathupadhya.com/api/apps to. It runs as the plain user app-switch; the only thing it can run
+# as root is app-switch/appctl, with the command lines app-switch/sudoers allows. See the README,
+# "App controls".
+#
+#   systemctl restart app-switch       after a change to app-switch.py
+#   journalctl -u app-switch           every switch, and anything that failed
+[Unit]
+Description=server-edge: App controls (switch the apps on and off)
+Documentation=https://github.com/sanath-upadhya/server-edge#app-controls
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=app-switch
+Group=app-switch
+ExecStart=/usr/bin/python3 -I /opt/server-edge/app-switch/app-switch.py
+Restart=on-failure
+RestartSec=5
+# /var/lib/app-switch: what's off, the log, and the metrics file Hold'em's Alloy reads.
+StateDirectory=app-switch
+StateDirectoryMode=0755
+UMask=0022
+MemoryMax=64M
+TasksMax=64
+# No NoNewPrivileges: it has to reach appctl through sudo. Everything else stays locked down.
+ProtectSystem=full
+# read-only, not yes: the docker command that appctl runs reads root's ~/.docker settings, if any.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_NETLINK for sudo's own audit and lookups.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

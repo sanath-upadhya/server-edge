@@ -1,0 +1,10 @@
+# /etc/sudoers.d/app-switch: what the app-switch user (app-switch/app-switch.py) may run as root.
+# Each line is one whole command line; sudo refuses any other arguments, so these nine are all.
+# Install with: install -m 0440 -o root -g root app-switch/sudoers /etc/sudoers.d/app-switch
+# and check with: visudo -cf /etc/sudoers.d/app-switch
+Defaults:app-switch !requiretty, env_reset
+app-switch ALL=(root) NOPASSWD: /opt/server-edge/app-switch/appctl status
+app-switch ALL=(root) NOPASSWD: /opt/server-edge/app-switch/appctl start poker, /opt/server-edge/app-switch/appctl stop poker
+app-switch ALL=(root) NOPASSWD: /opt/server-edge/app-switch/appctl start churn, /opt/server-edge/app-switch/appctl stop churn
+app-switch ALL=(root) NOPASSWD: /opt/server-edge/app-switch/appctl start cricket, /opt/server-edge/app-switch/appctl stop cricket
+app-switch ALL=(root) NOPASSWD: /opt/server-edge/app-switch/appctl start mind, /opt/server-edge/app-switch/appctl stop mind
