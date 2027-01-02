@@ -1,0 +1,216 @@
+# Monitoring, logs and alerts for every app on this server, in its own Compose project
+# `monitoring`. See the README, "Monitoring".
+#
+#   docker compose -p monitoring -f monitoring/docker-compose.yml up -d --wait     (from /opt/server-edge)
+#
+# Moved here from the Hold'em app (Jan 2027), with the same data: the four volumes are the ones its
+# Compose project made (holdem_*), so 30 days of metrics, 14 days of logs and Grafana's users and
+# alert state carry over. Nothing here is started by a deploy: scripts/deploy.sh only touches
+# Caddy, so merging a change here changes nothing that runs until it's restarted by hand.
+#
+#   loki             logs, 14 days (loki/loki.yaml)
+#   victoriametrics  metrics, 30 days
+#   alloy            ships every Compose project's container output to Loki, and scrapes the host,
+#                    every container, the Hold'em backends, Postgres and Valkey, OpenBao and the
+#                    sites' public addresses into VictoriaMetrics (alloy/config.alloy)
+#   grafana          dashboards and alerts on 127.0.0.1:3001 (grafana/), for an SSH tunnel
+#   secrets-init     one-off: copies Grafana's admin password, the SMTP key and the Telegram bot
+#                    token from the shared OpenBao into the volume grafana-secrets (monitoring-init
+#                    AppRole, login in /etc/server-edge/openbao)
+#
+# Alloy reaches the Hold'em services on the Docker network `monitoring` and OpenBao on `openbao`;
+# both are created once by hand, so no project owns them.
+#
+# Settings, not secrets: /etc/server-edge/monitoring.env (MONITORING_ENV_FILE overrides it), read
+# by Grafana and Alloy:
+#   ALERT_EMAIL                 where every alert is emailed (required)
+#   GF_SMTP_HOST                SMTP server for alert emails, host:port (required)
+#   GF_SMTP_USER                its login
+#   GF_SMTP_FROM_ADDRESS        sender address, one the SMTP server accepts
+#   GF_SMTP_STARTTLS_POLICY     default MandatoryStartTLS
+#   TELEGRAM_CHAT_ID            with the bot token in OpenBao: urgent alerts go to Telegram too
+#   HEALTHCHECKS_HEARTBEAT_URL  Healthchecks.io ping URL for the heartbeat alert
+#   ALERT_QUIET_HOURS           default 23:00-07:00 (no Telegram then); ALERT_TIMEZONE default
+#                               America/New_York
+#   PROBE_SITE_URL              Hold'em's public address (default https://poker.sanathupadhya.com/)
+#   PROBE_CHURN_URL, PROBE_CRICKET_URL, PROBE_MIND_URL   the other apps' public addresses; empty:
+#                               not probed
+
+name: monitoring
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  loki:
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    logging: *logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    volumes:
+      # The folder, not the file: a file mount would keep the old file after a git pull.
+      - ./loki:/etc/loki:ro
+      - loki-data:/loki
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.158.0
+    command: ["-storageDataPath=/storage", "-retentionPeriod=30d", "-memory.allowedPercent=50",
+              "-search.maxUniqueTimeseries=100000"]
+    logging: *logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    volumes:
+      - metrics-data:/storage
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8428/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Reads every container's output through the Docker API, and the host's and containers' resource
+  # use. The Docker socket and the host's /proc, /sys and / are mounted read-only.
+  alloy:
+    image: grafana/alloy:v1.22.0
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data",
+              "/etc/alloy/config.alloy"]
+    logging: *logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+    cgroup: host
+    env_file: ${MONITORING_ENV_FILE:-/etc/server-edge/monitoring.env}
+    volumes:
+      - ./alloy:/etc/alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data   # remembers how far it read, so nothing is sent twice
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+    networks: [default, monitoring, openbao]
+    depends_on:
+      - loki
+      - victoriametrics
+
+  secrets-init:
+    image: openbao/openbao:2.7.3
+    user: "0"   # to give the files to Grafana's user (uid 472)
+    entrypoint: ["/bin/sh", "/init/openbao-secrets.sh"]
+    logging: *logging
+    environment:
+      BAO_ADDR: http://openbao:8200
+      OPENBAO_ROLE: monitoring-init
+      OPENBAO_LOGIN_DIR: /login
+      # Grafana's admin password, then the alerting secrets (secret/alerting; the Telegram token is
+      # optional). Two secrets, so two runs of the same script.
+      OPENBAO_SECRET_PATH: secret/grafana
+      OPENBAO_FILES: admin-password=admin-password
+      OPENBAO_FILE_OWNER: "472:0"
+    volumes:
+      - ./openbao:/init:ro
+      - ${MONITORING_OPENBAO_LOGIN_DIR:-/etc/server-edge/openbao}:/login:ro
+      - grafana-secrets:/secrets
+    networks: [openbao]
+    restart: "no"
+
+  secrets-init-alerting:
+    image: openbao/openbao:2.7.3
+    user: "0"
+    entrypoint: ["/bin/sh", "/init/openbao-secrets.sh"]
+    logging: *logging
+    environment:
+      BAO_ADDR: http://openbao:8200
+      OPENBAO_ROLE: monitoring-init
+      OPENBAO_LOGIN_DIR: /login
+      OPENBAO_SECRET_PATH: secret/alerting
+      OPENBAO_FILES: smtp-password=smtp-password telegram-bot-token=telegram-bot-token?
+      OPENBAO_FILE_OWNER: "472:0"
+    volumes:
+      - ./openbao:/init:ro
+      - ${MONITORING_OPENBAO_LOGIN_DIR:-/etc/server-edge/openbao}:/login:ro
+      - grafana-secrets:/secrets
+    networks: [openbao]
+    restart: "no"
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    logging: *logging
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 768m
+    env_file: ${MONITORING_ENV_FILE:-/etc/server-edge/monitoring.env}
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/holdem-overview.json
+      GF_SMTP_ENABLED: "true"
+      GF_SMTP_FROM_NAME: Server alerts
+      GF_SERVER_ROOT_URL: http://localhost:3001/
+    entrypoint: ["/bin/sh", "/etc/grafana/start/grafana-start.sh"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/start:/etc/grafana/start:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-secrets:/run/secrets/grafana:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      loki:
+        condition: service_started
+      victoriametrics:
+        condition: service_healthy
+      secrets-init-alerting:
+        condition: service_completed_successfully
+
+networks:
+  monitoring:
+    external: true
+    name: ${MONITORING_NETWORK:-monitoring}
+  openbao:
+    external: true
+    name: ${OPENBAO_NETWORK:-openbao}
+
+# Made by the Hold'em app's Compose project before monitoring moved here, so they're external:
+# `down -v` here never deletes them. MONITORING_VOLUME_PREFIX is for tests (default holdem).
+volumes:
+  loki-data:
+    external: true
+    name: ${MONITORING_VOLUME_PREFIX:-holdem}_loki-data
+  metrics-data:
+    external: true
+    name: ${MONITORING_VOLUME_PREFIX:-holdem}_metrics-data
+  grafana-data:
+    external: true
+    name: ${MONITORING_VOLUME_PREFIX:-holdem}_grafana-data
+  alloy-data:
+    external: true
+    name: ${MONITORING_VOLUME_PREFIX:-holdem}_alloy-data
+  grafana-secrets:

@@ -1,0 +1,334 @@
+// Grafana Alloy for the whole server: ships the output of every container of every Compose
+// project on this machine to Loki, and collects metrics (second half of this file) into
+// VictoriaMetrics. Runs in server-edge's Compose project `monitoring` (monitoring/, README
+// "Monitoring"). Moved here from the Hold'em app's infra/alloy/config.alloy in Jan 2027; the
+// labels, job names and metric names are the same, so its dashboards and alerts keep working.
+// Docs: https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.docker/
+//
+// Labels on every line:
+//   project    the Compose project (holdem, churn, mind-palace, server-edge, monitoring, ...)
+//   service    the Compose service (backend, frontend, db, caddy, grafana, ...)
+//   container  the container name
+//   stream     stdout or stderr
+//   level      the Hold'em backend only: INFO, WARN, ERROR, ...
+// The Hold'em backend's request id is kept as structured metadata (request_id), searchable
+// without being a label. A container not started by Compose has no project and isn't shipped.
+
+discovery.docker "compose" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+
+  // Every Compose project's containers, not one-off `docker run` ones.
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project"]
+  }
+}
+
+discovery.relabel "compose" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "compose" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.compose.targets
+  relabel_rules    = discovery.relabel.compose.rules
+  refresh_interval = "5s"
+  forward_to       = [loki.process.backend.receiver]
+}
+
+loki.process "backend" {
+  // Spring Boot lines look like:
+  // 2026-12-03T16:34:25.878Z  INFO 1 --- [holdem] [exec-10] [cf161511] com.poker...AuthService : Login failed: ...
+  stage.match {
+    selector = "{project=\"holdem\", service=\"backend\"}"
+
+    stage.regex {
+      expression = "^\\S+\\s+(?P<level>TRACE|DEBUG|INFO|WARN|ERROR)\\s+\\d+ --- \\[[^\\]]*\\] \\[[^\\]]*\\] \\[(?P<request_id>[^\\]]*)\\]"
+    }
+    stage.labels {
+      values = {level = ""}
+    }
+    stage.structured_metadata {
+      values = {request_id = ""}
+    }
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+// ==== Metrics ====================================================================================
+// Everything below is scraped every 30 s and written to VictoriaMetrics (kept 30 days), which
+// Grafana reads as a Prometheus data source. Each target is one `job`:
+//
+//   host            the machine: CPU, memory, disks, file systems (host /proc, /sys and / mounted
+//                   read-only under /host)
+//   containers      every container: CPU, memory against its limit, network, start time (cAdvisor)
+//   backend         the Hold'em backends' /actuator/prometheus (instance backend-1 / backend-2):
+//                   HTTP requests, JVM, database pool, and the app's own holdem_* numbers
+//   postgres        Hold'em's Postgres, through its postgres-exporter container (read-only login
+//                   holdem_monitor, made by its db-monitor-init)
+//   valkey          Hold'em's Valkey
+//
+// The Hold'em services are reached on the Docker network `monitoring`, where the Hold'em app's
+// docker-compose.monitoring-external.yml puts them under the names holdem-backend,
+// holdem-backend-2, holdem-valkey and holdem-postgres-exporter (another app's "backend" can join
+// the same network without a clash). OpenBao is reached on the network `openbao`.
+//   probe           HTTP checks: OpenBao answers unsealed, the site answers (and, in production
+//                   over HTTPS, its certificate's expiry)
+//   victoriametrics, loki, grafana, alloy   the monitoring services themselves
+
+prometheus.remote_write "local" {
+  endpoint {
+    url = "http://victoriametrics:8428/api/v1/write"
+  }
+}
+
+prometheus.exporter.unix "host" {
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root"
+  udev_data_path = "/host/root/run/udev/data"
+
+  // Alloy runs in its own network namespace, so host network totals would be wrong; containers'
+  // traffic comes from cAdvisor instead.
+  disable_collectors = ["netdev", "netstat", "sockstat", "arp", "ipvs", "infiniband", "nfs", "nfsd",
+                        "bonding", "btrfs", "xfs", "zfs", "mdadm", "tapestats", "fibrechannel", "edac",
+                        "hwmon", "thermal_zone", "powersupplyclass", "rapl", "netclass", "softnet",
+                        "timex", "entropy", "conntrack"]
+
+  // App controls (server-edge's app-switch) writes app_switched_off{app="..."} here, 1 while an
+  // app is switched off on purpose; the alerts for the site, the backends and Churn of Ages add
+  // it so they stay quiet then. A missing folder (local runs, a server without App controls)
+  // only gives node_textfile_scrape_error 1, and every app counts as on.
+  textfile {
+    directory = "/host/root/var/lib/app-switch/metrics"
+  }
+
+  filesystem {
+    // Docker's own mounts would show up once per container.
+    mount_points_exclude = "^/(dev|proc|run|sys|var/lib/docker/.+)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs|tmpfs)$"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = prometheus.exporter.unix.host.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+// Needs the host's cgroups (`cgroup: host` in monitoring/docker-compose.yml), the Docker socket and
+// containerd's socket (cAdvisor's Docker support reads containers through containerd). The
+// containerd namespace stays the default "k8s.io", where Docker's containers aren't: if it were
+// "moby", cAdvisor's plain containerd support would claim them first, without their names or
+// Compose labels.
+prometheus.exporter.cadvisor "containers" {
+  docker_host            = "unix:///var/run/docker.sock"
+  containerd_host        = "/run/containerd/containerd.sock"
+  docker_only            = true
+  store_container_labels = false
+  allowlisted_container_labels = ["com.docker.compose.service", "com.docker.compose.project"]
+  storage_duration       = "1m"
+  // Only what the dashboards and alerts use: CPU, memory, network, OOM kills, start times.
+  enabled_metrics = ["cpu", "memory", "network", "oom_event"]
+}
+
+prometheus.scrape "containers" {
+  targets         = prometheus.exporter.cadvisor.containers.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.containers.receiver]
+}
+
+// Short labels: service (the Compose service) instead of cAdvisor's long Docker label names;
+// drop the cgroup path and image digest, and series for cgroups that aren't containers.
+prometheus.relabel "containers" {
+  rule {
+    source_labels = ["container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+  rule {
+    source_labels = ["name"]
+    regex         = ""
+    action        = "drop"
+  }
+  rule {
+    regex  = "id|image|container_label_com_docker_compose_service|container_label_com_docker_compose_project"
+    action = "labeldrop"
+  }
+  forward_to = [prometheus.relabel.jobs.receiver]
+}
+
+// The backends (not reachable from outside: nginx forwards /api and /ws only).
+prometheus.scrape "backend" {
+  targets = [
+    {"__address__" = "holdem-backend:8080", "job" = "backend", "instance" = "backend-1"},
+    {"__address__" = "holdem-backend-2:8080", "job" = "backend", "instance" = "backend-2"},
+  ]
+  metrics_path    = "/actuator/prometheus"
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+// The postgres-exporter container, logged in as the read-only holdem_monitor (db-monitor-init).
+prometheus.scrape "postgres" {
+  targets         = [{"__address__" = "holdem-postgres-exporter:9187", "job" = "postgres"}]
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+prometheus.exporter.redis "valkey" {
+  redis_addr = "holdem-valkey:6379"
+}
+
+prometheus.scrape "valkey" {
+  targets         = prometheus.exporter.redis.valkey.targets
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+// probe_success is 1 when the check passes. OpenBao's health answers 200 only when it is
+// initialised and unsealed (503 when sealed). The site is PROBE_SITE_URL, Hold'em's public
+// https:// address, where probe_ssl_earliest_cert_expiry says when its certificate runs out.
+prometheus.exporter.blackbox "probes" {
+  config = "{ modules: { http_2xx: { prober: http, timeout: 10s, http: { preferred_ip_protocol: ip4, follow_redirects: false } } } }"
+
+  target {
+    name    = "openbao"
+    address = "http://openbao:8200/v1/sys/health"
+    module  = "http_2xx"
+  }
+  target {
+    name    = "site"
+    address = coalesce(sys.env("PROBE_SITE_URL"), "https://poker.sanathupadhya.com/")
+    module  = "http_2xx"
+  }
+  // Churn of Ages' public address (PROBE_CHURN_URL). Unset or empty: the address
+  // is the placeholder "off" (an empty one is refused), which is dropped below, so nothing is
+  // probed and its alert stays quiet.
+  target {
+    name    = "churn"
+    address = coalesce(sys.env("PROBE_CHURN_URL"), "off")
+    module  = "http_2xx"
+  }
+  // Cricket Predictor and Mind Palace, the other apps on this server (PROBE_CRICKET_URL and
+  // PROBE_MIND_URL), the same way. These feed the status page's 90-day bars
+  // (server-edge's scripts/uptime-history.sh); no alert reads them yet.
+  target {
+    name    = "cricket"
+    address = coalesce(sys.env("PROBE_CRICKET_URL"), "off")
+    module  = "http_2xx"
+  }
+  target {
+    name    = "mind"
+    address = coalesce(sys.env("PROBE_MIND_URL"), "off")
+    module  = "http_2xx"
+  }
+}
+
+discovery.relabel "probes" {
+  targets = prometheus.exporter.blackbox.probes.targets
+
+  rule {
+    source_labels = ["__param_target"]
+    regex         = "off"
+    action        = "drop"
+  }
+}
+
+prometheus.scrape "probes" {
+  targets         = discovery.relabel.probes.output
+  scrape_interval = "30s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+prometheus.exporter.self "alloy" { }
+
+prometheus.scrape "monitoring" {
+  targets = array.concat(
+    prometheus.exporter.self.alloy.targets,
+    [
+      {"__address__" = "victoriametrics:8428", "job" = "victoriametrics"},
+      {"__address__" = "loki:3100", "job" = "loki"},
+      {"__address__" = "grafana:3000", "job" = "grafana"},
+    ],
+  )
+  scrape_interval = "60s"
+  forward_to      = [prometheus.relabel.jobs.receiver]
+}
+
+// The built-in exporters name their jobs "integrations/<exporter>"; use the short names listed at
+// the top of this section. Probes become job "probe" with the check's name in label "probe".
+prometheus.relabel "jobs" {
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/blackbox/(.+)"
+    target_label  = "probe"
+  }
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/blackbox/.+"
+    target_label  = "job"
+    replacement   = "probe"
+  }
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/unix"
+    target_label  = "job"
+    replacement   = "host"
+  }
+  // Otherwise Alloy's container id, which changes on every restart.
+  rule {
+    source_labels = ["job"]
+    regex         = "host"
+    target_label  = "instance"
+    replacement   = "server"
+  }
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/cadvisor"
+    target_label  = "job"
+    replacement   = "containers"
+  }
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/redis"
+    target_label  = "job"
+    replacement   = "valkey"
+  }
+  rule {
+    source_labels = ["job"]
+    regex         = "integrations/self"
+    target_label  = "job"
+    replacement   = "alloy"
+  }
+  forward_to = [prometheus.remote_write.local.receiver]
+}

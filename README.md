@@ -35,6 +35,9 @@ connections.
 | `scripts/openbao-unseal.sh` | On the server, every minute: unseals OpenBao if it's sealed |
 | `scripts/openbao-snapshot.sh` | On the server, every night: a snapshot of OpenBao, 7 kept, optionally copied off the server |
 | `scripts/openbao-test.sh`, `scripts/openbao-live-test.sh` | CI: check both scripts against a stand-in, then everything against a real, throwaway OpenBao |
+| `monitoring/` | Logs, metrics and alerts for every app: Loki, VictoriaMetrics, Alloy and Grafana in their own Compose project `monitoring`; started by hand, never by a deploy ([Monitoring](#monitoring)) |
+| `scripts/monitoring-env-from-holdem.sh` | Once, when moving: writes the monitoring settings file from the Hold'em app's settings |
+| `scripts/monitoring-live-test.sh` | CI: runs `monitoring/` against a throwaway OpenBao and checks logs, metrics, alert rules and dashboards |
 | `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh`, `weather.sh`, the OpenBao scripts and App controls |
 
 Caddy forwards to six local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), the Cricket Predictor on 3400, Mind Palace on 3500, and App controls on 3600 (`sanathupadhya.com/api/apps`, [App controls](#app-controls)). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
@@ -454,6 +457,102 @@ new root token.
 
 To test the scripts without a server: `./scripts/openbao-test.sh` (a stand-in), or
 `./scripts/openbao-live-test.sh` (needs Docker; a throwaway OpenBao). CI runs both.
+
+## Monitoring
+
+Logs, metrics and alerts for every app on the server, in their own Compose project `monitoring`
+(`monitoring/docker-compose.yml`). They used to run inside the Hold'em app; they run here on the
+same four data volumes (`holdem_loki-data`, `holdem_metrics-data`, `holdem_grafana-data`,
+`holdem_alloy-data`), so the history, Grafana's users and its alert state carry over.
+
+- **Alloy** (`monitoring/alloy/config.alloy`) ships the output of every container that Compose
+  started, from every project, to **Loki** (14 days), labelled `project`, `service`, `container`
+  and `stream`. It scrapes the host, every container (with `project` and `service` labels), the
+  Hold'em backends, Postgres and Valkey, OpenBao and the sites' public addresses into
+  **VictoriaMetrics** (30 days). It reaches the Hold'em services on the Docker network
+  `monitoring`, where that app's `docker-compose.monitoring-external.yml` names them
+  `holdem-backend`, `holdem-backend-2`, `holdem-valkey` and `holdem-postgres-exporter`, and OpenBao
+  on the network `openbao`. Before, only Hold'em, Churn of Ages and Caddy were shipped to Loki; now
+  Mind Palace, the Cricket Predictor and the contact form are too.
+- **Grafana** (`monitoring/grafana/`) on `127.0.0.1:3001` for an SSH tunnel, with the same
+  dashboards and alert rules as before. The container alerts now say which project a service
+  belongs to, and "Backup failed" and "Many error logs" look at Hold'em only, since other apps'
+  lines now arrive too.
+- **Secrets** come from OpenBao: the one-off `secrets-init` and `secrets-init-alerting` containers
+  log in with the `monitoring-init` AppRole (login in `/etc/server-edge/openbao`, made by the
+  OpenBao root session) and copy Grafana's admin password (`secret/grafana`), the SMTP key and the
+  Telegram bot token (`secret/alerting`) into the volume `grafana-secrets`, on every `up`.
+- **Settings** (no secrets) are in `/etc/server-edge/monitoring.env`; the top of
+  `monitoring/docker-compose.yml` lists them.
+- **Nothing here starts it by itself**: `scripts/deploy.sh` only touches Caddy. After a change to
+  `monitoring/` is merged and pulled, restart it by hand (below).
+- The status page's uptime history (`scripts/uptime-history.sh`) reads this VictoriaMetrics, or
+  the Hold'em app's while that one still runs.
+
+Always name the project (`-p monitoring`), as for OpenBao:
+
+```bash
+cd /opt/server-edge
+docker compose -p monitoring -f monitoring/docker-compose.yml ps -a            # secrets-init: Exited (0)
+docker compose -p monitoring -f monitoring/docker-compose.yml up -d            # after a change here
+docker compose -p monitoring -f monitoring/docker-compose.yml logs --tail 30 grafana
+```
+
+Never run `down -v` without `-p monitoring` and the file, and never run this stack and the Hold'em
+app's own monitoring at the same time: they'd share the data volumes and port 3001.
+
+**Moving it here, once.** Before starting: this change is merged and pulled (Deploy on merge
+does that; it starts nothing), the Hold'em change (`docker-compose.monitoring-external.yml`) is in
+a release that isn't deployed yet, and OpenBao already runs here. As root on the server, in tmux:
+
+1. The network, and the settings file made from the Hold'em app's settings (it prints the file;
+   check `ALERT_EMAIL` and `GF_SMTP_HOST`):
+
+   ```bash
+   docker network create monitoring
+   ```
+   ```bash
+   /opt/server-edge/scripts/monitoring-env-from-holdem.sh
+   ```
+
+2. Point the Hold'em app at it. This adds the new file to the end of its `COMPOSE_FILE` line:
+
+   ```bash
+   sed -i '/^COMPOSE_FILE=/ s/$/:docker-compose.monitoring-external.yml/' /etc/holdem/holdem.env && grep '^COMPOSE_FILE=' /etc/holdem/holdem.env
+   ```
+
+3. Deploy that Hold'em release (`cd /opt/holdem && ./scripts/deploy.sh vX.Y.Z`). Its backends,
+   Valkey and Postgres exporter join the `monitoring` network; its own monitoring keeps running
+   for now.
+4. Stop the Hold'em app's own monitoring:
+
+   ```bash
+   cd /opt/holdem && docker compose --profile local-monitoring stop grafana alloy loki victoriametrics
+   ```
+   ```bash
+   docker compose --profile local-monitoring rm -f grafana alloy loki victoriametrics
+   ```
+
+5. Start it here:
+
+   ```bash
+   cd /opt/server-edge && unset COMPOSE_FILE COMPOSE_PROJECT_NAME
+   ```
+   ```bash
+   docker compose -p monitoring -f monitoring/docker-compose.yml up -d
+   ```
+
+6. Check it: `docker compose -p monitoring -f monitoring/docker-compose.yml ps -a` shows
+   `secrets-init` and `secrets-init-alerting` as `Exited (0)` and the rest up (Grafana `healthy`
+   after about a minute). In Grafana (SSH tunnel to port 3001, same admin password), the Hold'em
+   overview fills in again within a couple of minutes, with no gap in the older data. Then
+   `systemctl start server-edge-uptime && journalctl -u server-edge-uptime -n 3` counts from here.
+
+To go back: `docker compose -p monitoring -f monitoring/docker-compose.yml down` (never `-v`),
+remove `:docker-compose.monitoring-external.yml` from `COMPOSE_FILE` in `/etc/holdem/holdem.env`,
+and deploy Hold'em again: its own monitoring starts on the same data.
+
+To test it without a server: `./scripts/monitoring-live-test.sh` (needs Docker; CI runs it).
 
 ## A shell that ran `holdem`
 
