@@ -1,0 +1,1321 @@
+# Alert rules (Grafana unified alerting), provisioned at start. Each alert's level is its
+# `severity` label: urgent (email, plus Telegram outside quiet hours) or warning (email). Where they
+# go is written by monitoring/grafana/start/grafana-start.sh; what to do about each is docs/alerts.md.
+# Thresholds are a first guess: tune them here.
+apiVersion: 1
+groups:
+- orgId: 1
+  name: Site and services
+  folder: Hold'em
+  interval: 1m
+  rules:
+  - uid: site-down
+    title: Site not answering
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        # Plus 1 while Hold'em is switched off on purpose with App controls (server-edge's app-switch,
+        # app_switched_off from its file, read by Alloy's textfile collector), so it stays quiet then.
+        expr: ((max(probe_success{job="probe",probe="site"})) or vector(0)) + ((max(app_switched_off{app="poker"})) or vector(0))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 3m
+    labels:
+      severity: urgent
+    annotations:
+      summary: The site doesn't answer from the server itself.
+      description: 'The probe of the public address has failed for 3 minutes: Caddy, nginx (frontend) or the network.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#site-not-answering
+    isPaused: false
+  - uid: churn-down
+    title: Churn of Ages not answering
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        # No "or vector(0)": with PROBE_CHURN_URL unset there is no probe and no data, which is OK.
+        # Plus 1 while Churn of Ages is switched off on purpose with App controls (as for the site).
+        expr: max(probe_success{job="probe",probe="churn"}) + ((max(app_switched_off{app="churn"})) or vector(0))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 3m
+    labels:
+      severity: urgent
+    annotations:
+      summary: Churn of Ages (PROBE_CHURN_URL) doesn't answer from the server itself.
+      description: 'The probe of its public address has failed for 3 minutes: Caddy, its web or server container, or the network. It runs as its own Compose project, churn.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#churn-of-ages-not-answering
+    isPaused: false
+  - uid: backends-down
+    title: Both backends down
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        # Plus 1 while Hold'em is switched off on purpose with App controls (as for the site).
+        expr: ((sum(up{job="backend"})) or vector(0)) + ((max(app_switched_off{app="poker"})) or vector(0))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 2m
+    labels:
+      severity: urgent
+    annotations:
+      summary: 'No backend answers: nobody can log in or play.'
+      description: Neither backend's metrics endpoint has answered for 2 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#both-backends-down
+    isPaused: false
+  - uid: backend-down
+    title: One backend down
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        # Plus 1 while Hold'em is switched off on purpose with App controls (as for the site).
+        expr: up{job="backend"} + on() group_left() ((max(app_switched_off{app="poker"})) or vector(0))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.instance }} is down; the other backend carries the tables.'
+      description: Its metrics endpoint hasn't answered for 5 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#one-backend-down
+    isPaused: false
+  - uid: postgres-down
+    title: Postgres down
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: (max(pg_up{job="postgres"})) or vector(0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 1m
+    labels:
+      severity: urgent
+    annotations:
+      summary: Postgres isn't answering.
+      description: The Postgres exporter can't reach the database (or the exporter itself is down).
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#postgres-down
+    isPaused: false
+  - uid: valkey-down
+    title: Valkey down
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: (max(redis_up{job="valkey"})) or vector(0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 1m
+    labels:
+      severity: urgent
+    annotations:
+      summary: 'Valkey isn''t answering: tables can''t pass moves between the backends.'
+      description: Alloy's Valkey exporter can't reach Valkey.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#valkey-down
+    isPaused: false
+  - uid: openbao-sealed
+    title: OpenBao sealed
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: (max(probe_success{job="probe",probe="openbao"})) or vector(0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 2m
+    labels:
+      severity: urgent
+    annotations:
+      summary: 'OpenBao is sealed or down: backends can''t start or renew their secrets.'
+      description: Usually after a reboot. Run scripts/deploy.sh with the running commit to unseal it.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#openbao-sealed
+    isPaused: false
+- orgId: 1
+  name: Errors and speed
+  folder: Hold'em
+  interval: 1m
+  rules:
+  - uid: server-errors
+    title: Server errors
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: (sum(rate(http_server_requests_seconds_count{job="backend",status=~"5.."}[5m])) / sum(rate(http_server_requests_seconds_count{job="backend"}[5m]))) and on() (sum(increase(http_server_requests_seconds_count{job="backend",status=~"5.."}[5m]))
+          >= 5)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.05
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    labels:
+      severity: urgent
+    annotations:
+      summary: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} of requests fail with a server error.'
+      description: Over 5% of API requests answered 5xx for 5 minutes (at least 5 of them).
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#server-errors
+    isPaused: false
+  - uid: error-logs
+    title: Many error logs
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: loki
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: sum(count_over_time({project="holdem", level="ERROR"}[1m]))
+        queryType: instant
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 20
+    noDataState: OK
+    execErrState: KeepLast
+    for: 3m
+    labels:
+      severity: urgent
+    annotations:
+      summary: Backends log {{ with $values.A }}{{ printf `%.0f` .Value }}{{ end }} errors a minute.
+      description: Over 20 ERROR lines a minute for 3 minutes. Look in the Hold'em logs dashboard.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#many-error-logs
+    isPaused: false
+  - uid: slow-tables
+    title: Tables slow
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: histogram_quantile(0.95, sum by (le) (rate(holdem_table_wait_seconds_bucket{job="backend"}[5m])))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.5
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: Moves wait {{ with $values.A }}{{ humanizeDuration .Value }}{{ end }} for their table (95th percentile).
+      description: 'Table threads are falling behind: over 500 ms queue time for 5 minutes.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#tables-slow
+    isPaused: false
+  - uid: db-pool-waiting
+    title: Database connections running out
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max by (instance) (hikaricp_connections_pending{job="backend"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 2m
+    labels:
+      severity: urgent
+    annotations:
+      summary: Requests on {{ $labels.instance }} wait for a database connection.
+      description: The backend's connection pool has had requests waiting for 2 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#database-connections-running-out
+    isPaused: false
+  - uid: emails-failing
+    title: Emails failing
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 900
+        to: 0
+      model:
+        refId: A
+        expr: sum(increase(holdem_emails_total{job="backend",result="failed"}[15m]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 3
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: urgent
+    annotations:
+      summary: '{{ with $values.A }}{{ printf `%.0f` .Value }}{{ end }} emails failed in 15 minutes: sign-up and reset codes aren''t arriving.'
+      description: Over 3 failed sends in 15 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#emails-failing
+    isPaused: false
+  - uid: bot-fallbacks
+    title: Bot model falling back
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 3600
+        to: 0
+      model:
+        refId: A
+        expr: sum(increase(holdem_bot_model_fallbacks_total{job="backend"}[1h]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 100
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: warning
+    annotations:
+      summary: The trained bot model fell back to the rules bot {{ with $values.A }}{{ printf `%.0f` .Value }}{{ end }} times in an hour.
+      description: Its moves threw or took over 50 ms. See Admin > Bots for each server's model status.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#bot-model-falling-back
+    isPaused: false
+  - uid: invite-bonuses-held
+    title: Many invite bonuses held
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 86400
+        to: 0
+      model:
+        refId: A
+        expr: sum(increase(holdem_invite_bonuses_total{job="backend",result="held"}[24h]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 10
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ with $values.A }}{{ printf `%.0f` .Value }}{{ end }} invite bonuses were held in a day: someone may be farming chips with new accounts.'
+      description: Over 10 invite bonuses held in 24 hours. Decide them in Admin > Invites.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#many-invite-bonuses-held
+    isPaused: false
+  - uid: invite-code-paused
+    title: Invite code paused
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 3600
+        to: 0
+      model:
+        refId: A
+        expr: sum(increase(holdem_invite_code_pauses_total{job="backend"}[1h]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: warning
+    annotations:
+      summary: A player's invite code brought too many sign-ups at once and was paused.
+      description: See Admin > Invites > Paused invite codes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#invite-code-paused
+    isPaused: false
+- orgId: 1
+  name: Server
+  folder: Hold'em
+  interval: 1m
+  rules:
+  - uid: disk-90
+    title: Disk almost full
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max(1 - node_filesystem_avail_bytes{mountpoint="/",job="host"} / node_filesystem_size_bytes{mountpoint="/",job="host"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.9
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    labels:
+      severity: urgent
+    annotations:
+      summary: The disk is {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} full.
+      description: 'Over 90%: Postgres stops when it''s full.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#disk-filling
+    isPaused: false
+  - uid: disk-80
+    title: Disk filling
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max(1 - node_filesystem_avail_bytes{mountpoint="/",job="host"} / node_filesystem_size_bytes{mountpoint="/",job="host"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.8
+    noDataState: OK
+    execErrState: KeepLast
+    for: 15m
+    labels:
+      severity: warning
+    annotations:
+      summary: The disk is {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} full.
+      description: Over 80%.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#disk-filling
+    isPaused: false
+  - uid: disk-3-days
+    title: Disk full within 3 days
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 86400
+        to: 0
+      model:
+        refId: A
+        # A day's window, not 6 hours, and only once the disk is over half full: an evening of
+        # deploys drops free space in steps, and a 6-hour fit extrapolates that step into a
+        # runaway writer (it fired at 34% full on 2026-12-28). No sample = not firing, which
+        # noDataState below treats as OK.
+        expr: (min(predict_linear(node_filesystem_avail_bytes{mountpoint="/",job="host"}[24h], 3 * 86400)) < 0) and (max(1 - node_filesystem_avail_bytes{mountpoint="/",job="host"} / node_filesystem_size_bytes{mountpoint="/",job="host"}) > 0.5)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 1h
+    labels:
+      severity: warning
+    annotations:
+      summary: At the last day's rate the disk is full within 3 days, and it's already over half full.
+      description: 'Something is writing a lot: logs, backups or the database.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#disk-filling
+    isPaused: false
+  - uid: memory-low
+    title: Memory low
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: min(node_memory_MemAvailable_bytes{job="host"} / node_memory_MemTotal_bytes{job="host"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 0.1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: Only {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} of the server's memory is free.
+      description: Under 10% for 10 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#memory-low
+    isPaused: false
+  - uid: swap-used
+    title: Swap in use
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max((node_memory_SwapTotal_bytes{job="host"} - node_memory_SwapFree_bytes{job="host"}) / node_memory_SwapTotal_bytes{job="host"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.25
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} of swap is in use.'
+      description: The server is short of memory and swapping.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#memory-low
+    isPaused: false
+  - uid: container-memory
+    title: Container near its memory limit
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max by (project, service) (container_memory_working_set_bytes{job="containers",service!=""}) / max by (project, service) (container_spec_memory_limit_bytes{job="containers",service!=""} > 0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.9
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.project }} {{ $labels.service }} uses {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} of its memory limit.'
+      description: Over 90% for 10 minutes; at 100% it's killed.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#container-near-its-memory-limit
+    isPaused: false
+  - uid: container-oom
+    title: Container killed for memory
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: sum by (project, service) (increase(container_oom_events_total{job="containers",service!=""}[10m]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: urgent
+    annotations:
+      summary: '{{ $labels.project }} {{ $labels.service }} ran out of memory and was killed.'
+      description: It restarts by itself, but whatever it was doing was lost.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#container-killed-for-memory
+    isPaused: false
+  - uid: container-restarts
+    title: Container restarting
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 900
+        to: 0
+      model:
+        refId: A
+        expr: sum by (project, service) (changes(container_start_time_seconds{job="containers",service!=""}[15m]))
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 2
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: urgent
+    annotations:
+      summary: '{{ $labels.project }} {{ $labels.service }} restarted {{ with $values.A }}{{ printf `%.0f` .Value }}{{ end }} times in 15 minutes.'
+      description: It keeps crashing.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#container-restarting
+    isPaused: false
+  - uid: jvm-heap
+    title: Backend heap full
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: sum by (instance) (jvm_memory_used_bytes{job="backend",area="heap"}) / sum by (instance) (jvm_memory_max_bytes{job="backend",area="heap"} > 0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.9
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.instance }}''s heap is {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} full.'
+      description: 'Over 90% for 10 minutes, so garbage collection can''t free enough: it''s about to run out of memory.'
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#backend-heap-full
+    isPaused: false
+  - uid: pg-connections
+    title: Postgres connections high
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: sum(pg_stat_activity_count{job="postgres"}) / max(pg_settings_max_connections{job="postgres"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0.8
+    noDataState: OK
+    execErrState: KeepLast
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: Postgres has {{ with $values.A }}{{ humanizePercentage .Value }}{{ end }} of its connections in use.
+      description: Over 80% for 5 minutes.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#postgres-connections-high
+    isPaused: false
+  - uid: cert-14
+    title: Certificate expiring
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: min by (probe) ((probe_ssl_earliest_cert_expiry{job="probe",probe=~"site|churn"} - time()) / 86400)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 14
+    noDataState: OK
+    execErrState: KeepLast
+    for: 1h
+    labels:
+      severity: warning
+    annotations:
+      summary: The HTTPS certificate of {{ if eq $labels.probe "churn" }}Churn of Ages{{ else }}the site{{ end }} expires in {{ with $values.A }}{{ humanize .Value }}{{ end }} days.
+      description: Caddy renews at 30 days left, so its renewals are failing.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#certificate-expiring
+    isPaused: false
+  - uid: cert-3
+    title: Certificate about to expire
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: min by (probe) ((probe_ssl_earliest_cert_expiry{job="probe",probe=~"site|churn"} - time()) / 86400)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 3
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: urgent
+    annotations:
+      summary: The HTTPS certificate of {{ if eq $labels.probe "churn" }}Churn of Ages{{ else }}the site{{ end }} expires in {{ with $values.A }}{{ humanize .Value }}{{ end }} days.
+      description: Players get a certificate error when it does.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#certificate-expiring
+    isPaused: false
+  - uid: backup-failed
+    title: Backup failed
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: loki
+      relativeTimeRange:
+        from: 3600
+        to: 0
+      model:
+        refId: A
+        # Hold'em's own backup service only: Churn of Ages' logs reach this Loki too, with
+        # project="churn" and a service also named "backup" (its own alert below).
+        expr: sum(count_over_time({service="backup", project="holdem"} |= "Backup failed" [1h]))
+        queryType: instant
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: warning
+    annotations:
+      summary: The nightly backup failed; it tries again every hour.
+      description: Look at the backup service's logs.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#backup-failed
+    isPaused: false
+  - uid: churn-backup-failed
+    title: Churn of Ages backup failed
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: loki
+      relativeTimeRange:
+        from: 3600
+        to: 0
+      model:
+        refId: A
+        expr: sum(count_over_time({service="backup", project="churn"} |= "Backup failed" [1h]))
+        queryType: instant
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: KeepLast
+    for: 0s
+    labels:
+      severity: warning
+    annotations:
+      summary: Churn of Ages' nightly backup failed; it tries again every hour.
+      description: It runs as its own Compose project, churn in /opt/churn; look at its backup service's logs there.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#churn-of-ages-backup-failed
+    isPaused: false
+- orgId: 1
+  name: Monitoring
+  folder: Hold'em
+  interval: 1m
+  rules:
+  - uid: metrics-stopped
+    title: Metrics stopped arriving
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: (count(up{job="host"})) or vector(0)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: 'No metrics from the server for 10 minutes: Alloy is down, and these alerts can''t see anything.'
+      description: Alloy collects every metric.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#monitoring-down
+    isPaused: false
+  - uid: monitoring-down
+    title: Monitoring service down
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: max by (job) (up{job=~"loki|grafana|victoriametrics"})
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: lt
+            params:
+            - 1
+    noDataState: OK
+    execErrState: KeepLast
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: '{{ $labels.job }} isn''t answering.'
+      description: Logs or metrics may be missing.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#monitoring-down
+    isPaused: false
+- orgId: 1
+  name: Heartbeat
+  folder: Hold'em
+  interval: 1m
+  rules:
+  - uid: heartbeat
+    title: Heartbeat
+    condition: C
+    data:
+    - refId: A
+      datasourceUid: metrics
+      relativeTimeRange:
+        from: 600
+        to: 0
+      model:
+        refId: A
+        expr: vector(1)
+        instant: true
+        range: false
+        intervalMs: 1000
+        maxDataPoints: 43200
+    - refId: C
+      datasourceUid: __expr__
+      relativeTimeRange:
+        from: 0
+        to: 0
+      model:
+        refId: C
+        type: threshold
+        expression: A
+        conditions:
+        - evaluator:
+            type: gt
+            params:
+            - 0
+    noDataState: OK
+    execErrState: OK
+    for: 0s
+    labels:
+      heartbeat: 'true'
+    annotations:
+      summary: 'Always firing: pings Healthchecks.io every minute.'
+      description: If the pings stop, Healthchecks.io tells you this server or its alerting is down.
+      runbook_url: https://github.com/sanath-upadhya/texas-hold-em-poker/blob/master/docs/alerts.md#server-silent
+    isPaused: false

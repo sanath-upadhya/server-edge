@@ -28,7 +28,7 @@
 #
 # Settings read from the environment (all optional, for tests): UPTIME_VM_URL (default: the
 # address of the Hold'em app's victoriametrics container, from Docker; UPTIME_VM_PROJECT names
-# its Compose project, default holdem, and UPTIME_VM_PORT its port, default 8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
+# its Compose project, default monitoring then holdem, and UPTIME_VM_PORT its port, default 8428), UPTIME_STATE (default /var/lib/server-edge-uptime), UPTIME_NOW (the time
 # to count up to, in Unix seconds; default now), UPTIME_SWITCH_PERIODS (default
 # /var/lib/app-switch/off-periods.tsv; a missing file means nothing was switched off).
 set -euo pipefail
@@ -58,12 +58,16 @@ vm_url() {
     echo "$UPTIME_VM_URL"
     return
   fi
-  local id ip
-  id=$(docker ps --quiet \
-    --filter "label=com.docker.compose.project=${UPTIME_VM_PROJECT:-holdem}" \
-    --filter label=com.docker.compose.service=victoriametrics | head -1)
+  local id ip project
+  # server-edge's own monitoring project, or the Hold'em app's while it still runs its own.
+  for project in ${UPTIME_VM_PROJECT:-monitoring holdem}; do
+    id=$(docker ps --quiet \
+      --filter "label=com.docker.compose.project=$project" \
+      --filter label=com.docker.compose.service=victoriametrics | head -1)
+    [ -z "$id" ] || break
+  done
   if [ -z "$id" ]; then
-    echo "The Hold'em app's VictoriaMetrics container isn't running (docker ps); nothing changed." >&2
+    echo "No VictoriaMetrics container is running (projects: ${UPTIME_VM_PROJECT:-monitoring holdem}); nothing changed." >&2
     return 1
   fi
   ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$id" \

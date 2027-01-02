@@ -70,6 +70,14 @@ jobs:
         # The compose file and both scripts against a real, throwaway OpenBao.
         run: ./scripts/openbao-live-test.sh
 
+      - name: Monitoring compose file
+        run: MONITORING_ENV_FILE=/dev/null docker compose -p monitoring -f monitoring/docker-compose.yml config --quiet
+
+      - name: Monitoring runs
+        # monitoring/ end to end: secrets from a throwaway OpenBao, logs in Loki, metrics in
+        # VictoriaMetrics, alert rules and dashboards in Grafana.
+        run: ./scripts/monitoring-live-test.sh
+
       - name: Sites answer
         # Caddy with this config and internal certificates, in front of stand-ins for the apps.
         run: ./scripts/smoke-test.sh

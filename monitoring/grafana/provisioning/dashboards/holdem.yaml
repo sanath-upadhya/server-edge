@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: holdem
+    folder: Hold'em
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/dashboards

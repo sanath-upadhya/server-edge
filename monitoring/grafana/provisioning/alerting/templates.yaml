@@ -1,0 +1,26 @@
+# Message templates for alert emails and Telegram (used by the contact points that
+# infra/grafana/start/grafana-start.sh writes).
+apiVersion: 1
+
+templates:
+  - orgId: 1
+    name: holdem
+    template: |
+      {{ define "holdem.subject" -}}
+      {{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "urgent" }}URGENT{{ else }}Warning{{ end }}{{ else }}Resolved{{ end }}: {{ .CommonLabels.alertname }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }}){{ end }} - Hold'em
+      {{- end }}
+
+      {{ define "holdem.message" -}}
+      {{ range .Alerts.Firing -}}
+      {{ if eq .Labels.severity "urgent" }}URGENT{{ else }}Warning{{ end }}: {{ .Labels.alertname }}
+      {{ .Annotations.summary }}
+      {{ if .Annotations.description }}{{ .Annotations.description }}
+      {{ end }}{{ if .Annotations.runbook_url }}What to do: {{ .Annotations.runbook_url }}
+      {{ end }}
+      {{ end -}}
+      {{ range .Alerts.Resolved -}}
+      Resolved: {{ .Labels.alertname }}
+      {{ .Annotations.summary }}
+
+      {{ end -}}
+      {{- end }}
