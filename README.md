@@ -31,7 +31,11 @@ connections.
 | `scripts/weather.sh` | On the server, every 15 minutes: New York's weather for the skyline on the personal site ([Weather](#weather)) |
 | `scripts/weather-test.sh` | CI: checks `weather.sh` against a stand-in for the weather service |
 | `app-switch/` | App controls: the small service that switches the four apps on and off, its root helper `appctl`, its sudo rule and its tests ([App controls](#app-controls)) |
-| `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh`, `weather.sh` and App controls |
+| `openbao/` | The shared OpenBao (secrets) for every app, its own Compose project `openbao` with its config; started by hand, never by a deploy ([OpenBao](#openbao)) |
+| `scripts/openbao-unseal.sh` | On the server, every minute: unseals OpenBao if it's sealed |
+| `scripts/openbao-snapshot.sh` | On the server, every night: a snapshot of OpenBao, 7 kept, optionally copied off the server |
+| `scripts/openbao-test.sh`, `scripts/openbao-live-test.sh` | CI: check both scripts against a stand-in, then everything against a real, throwaway OpenBao |
+| `systemd/` | The timers and services that run `auto-deploy.sh`, `uptime-history.sh`, `weather.sh`, the OpenBao scripts and App controls |
 
 Caddy forwards to six local ports: Hold'em on 3000, Churn of Ages on 3200, the personal site's contact form sender on 3300 (`sanathupadhya.com/api/contact`), the Cricket Predictor on 3400, Mind Palace on 3500, and App controls on 3600 (`sanathupadhya.com/api/apps`, [App controls](#app-controls)). The sender lives in the personal-website repo (`contact-sender/`, with its own setup steps) and runs as its own Compose project, so this repository only routes to it. If it isn't running, the form's script gets `{"status":"unavailable"}` and a browser without the script is sent to `/contact/not-sent/`.
 
@@ -349,6 +353,107 @@ cards go back to the plain checks).
 
 To test it without a server: `python3 app-switch/test-app-switch.py` and
 `./app-switch/appctl-test.sh` (CI runs both).
+
+## OpenBao
+
+One OpenBao keeps the secrets of every app on this server: Hold'em's (database password, signing
+key, Grafana, alerting), and the other apps' as they move in. Each app logs in with its own
+AppRole, whose policy lets it read only `secret/<app>`. It's the OpenBao the Hold'em app set up,
+moved here unchanged: the same data volume (`holdem_openbao-data`), the same secrets, policies and
+logins, so nothing is set up again.
+
+- `openbao/docker-compose.yml`, Compose project `openbao`, image `openbao/openbao:2.7.3`. Its config
+  (`openbao/config/openbao.hcl`) keeps the Raft path and node name the data was written with.
+- Apps reach it as `http://openbao:8200` on the Docker network `openbao`, created once by hand so
+  no project owns it. For an SSH tunnel it's also on `127.0.0.1:8200`, never on a public address.
+- **Nothing here starts it by itself.** `scripts/deploy.sh` (Deploy on merge) only touches Caddy,
+  so merging a change under `openbao/` changes nothing that runs. After a config or image change,
+  restart it by hand (below); it comes back sealed, and the timer unseals it.
+- It starts sealed after every start. `openbao-unseal.timer` runs `scripts/openbao-unseal.sh` at
+  boot and every minute, which unseals it with `/etc/server-edge/openbao/unseal-key` (root only,
+  mode 600) through the API. Until then no app that restarts can read its secrets.
+- `openbao-snapshot.timer` runs `scripts/openbao-snapshot.sh` at 03:40 every night: it logs in with
+  the `openbao-backup` AppRole (it may only take snapshots; its login is in
+  `/etc/server-edge/openbao`), saves a Raft snapshot in `/var/lib/server-edge-openbao/snapshots`
+  and keeps 7. A snapshot is encrypted by OpenBao and useless without the unseal key. To copy each
+  one off the server too, put `OPENBAO_BACKUP_REMOTE=storagebox:openbao` (any rclone remote in
+  `/etc/holdem/rclone.conf`) in `/etc/server-edge/openbao/backup.env`, and
+  `OPENBAO_BACKUP_PING_URL=...` for a dead man's switch. Old copies there aren't pruned.
+
+Always name the project (`-p openbao`): a shell that ran `holdem` has `COMPOSE_PROJECT_NAME=holdem`
+set, and without `-p` Compose would start this OpenBao as part of the Hold'em project.
+
+```bash
+cd /opt/server-edge
+docker compose -p openbao -f openbao/docker-compose.yml ps             # running?
+docker compose -p openbao -f openbao/docker-compose.yml logs --tail 50
+docker compose -p openbao -f openbao/docker-compose.yml up -d          # after a config or image change
+curl -s http://127.0.0.1:8200/v1/sys/seal-status                       # "sealed":false
+journalctl -u openbao-unseal -n 20                                     # quiet unless it unsealed
+systemctl start openbao-snapshot && journalctl -u openbao-snapshot -n 5
+```
+
+Never delete the `holdem_openbao-data` volume, never run `down -v` without `-p openbao` and the
+file, and never run this OpenBao and the Hold'em app's at the same time: they'd share one volume.
+
+**Moving it here, once.** The Hold'em app's docs (`docs/operations.md`, "OpenBao in server-edge")
+have the same steps from its side. Before starting: this change is merged and pulled (Deploy on
+merge does that; it starts nothing for OpenBao), the Hold'em change is in a release that isn't
+deployed yet, and the root session (the OpenBao runbook) is done, so `/etc/server-edge/openbao`
+holds the `openbao-backup` login. As root on the server:
+
+1. The network, and the unseal key where the timer reads it:
+
+   ```bash
+   docker network create openbao
+   install -d -m 700 /etc/server-edge/openbao
+   install -m 600 /etc/holdem/openbao/unseal-key /etc/server-edge/openbao/unseal-key
+   ```
+
+2. Stop the Hold'em app's OpenBao. Its backends keep running on what they've loaded; one that
+   restarts before step 5 can't start.
+
+   ```bash
+   cd /opt/holdem && docker compose -f docker-compose.yml -f docker-compose.prod.yml stop openbao
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml rm -f openbao
+   ```
+
+3. Start it here, with the timers:
+
+   ```bash
+   cd /opt/server-edge && unset COMPOSE_FILE COMPOSE_PROJECT_NAME
+   docker compose -p openbao -f openbao/docker-compose.yml up -d
+   cp systemd/openbao-unseal.* systemd/openbao-snapshot.* /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now openbao-unseal.timer openbao-snapshot.timer
+   systemctl start openbao-unseal && curl -s http://127.0.0.1:8200/v1/sys/seal-status
+   ```
+
+   The last line should show `"initialized":true` and `"sealed":false`.
+
+4. Point the Hold'em app at it: add this line to `/etc/holdem/holdem.env`, and make the `holdem`
+   shortcut in `/root/.bashrc` read it (`export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.yml:docker-compose.prod.yml}"`).
+
+   ```bash
+   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml:docker-compose.openbao-external.yml
+   ```
+
+5. Deploy the Hold'em release with that change (`./scripts/deploy.sh vX.Y.Z`, or Admin › Deploy).
+   Then check a sign-in works, `systemctl start openbao-snapshot` saves a snapshot, and Grafana's
+   OpenBao probe is green.
+
+To go back: `docker compose -p openbao -f openbao/docker-compose.yml down` (never `-v`),
+`systemctl disable --now openbao-unseal.timer openbao-snapshot.timer`, remove the `COMPOSE_FILE`
+line from `holdem.env` and deploy Hold'em again: its own OpenBao starts on the same data.
+
+To restore a snapshot (the data volume was lost or damaged): start an empty OpenBao here on a new
+volume, initialise it with one key share, then
+`curl -X POST -H "X-Vault-Token: <its root token>" --data-binary @<snapshot> http://127.0.0.1:8200/v1/sys/storage/raft/snapshot-force`.
+OpenBao then holds the old data and is sealed: unseal it with the old unseal key, and revoke the
+new root token.
+
+To test the scripts without a server: `./scripts/openbao-test.sh` (a stand-in), or
+`./scripts/openbao-live-test.sh` (needs Docker; a throwaway OpenBao). CI runs both.
 
 ## A shell that ran `holdem`
 

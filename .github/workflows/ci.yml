@@ -59,6 +59,17 @@ jobs:
         # scripts/weather.sh against a stand-in for the National Weather Service.
         run: ./scripts/weather-test.sh
 
+      - name: OpenBao compose file
+        run: docker compose -p openbao -f openbao/docker-compose.yml config --quiet
+
+      - name: OpenBao scripts
+        # scripts/openbao-unseal.sh and openbao-snapshot.sh against a stand-in for OpenBao.
+        run: ./scripts/openbao-test.sh
+
+      - name: OpenBao runs
+        # The compose file and both scripts against a real, throwaway OpenBao.
+        run: ./scripts/openbao-live-test.sh
+
       - name: Sites answer
         # Caddy with this config and internal certificates, in front of stand-ins for the apps.
         run: ./scripts/smoke-test.sh

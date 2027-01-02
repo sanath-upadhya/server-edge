@@ -1,0 +1,12 @@
+# Starts openbao-snapshot.service every night at 03:40 (server time), after the apps' own backups.
+# Persistent: a night missed while the server was off runs when it's back.
+[Unit]
+Description=server-edge: snapshot the shared OpenBao every night
+
+[Timer]
+OnCalendar=*-*-* 03:40:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
