@@ -1,0 +1,12 @@
+# Starts openbao-unseal.service 20 seconds after boot and then every minute, so the shared OpenBao
+# is sealed for at most about a minute after it restarts.
+[Unit]
+Description=server-edge: unseal the shared OpenBao within a minute of a restart
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

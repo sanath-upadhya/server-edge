@@ -1,0 +1,24 @@
+# Unseals the shared OpenBao (openbao/docker-compose.yml) when it's sealed: runs
+# scripts/openbao-unseal.sh, which does nothing if OpenBao is already unsealed or not running.
+# Started by openbao-unseal.timer; see the README, "OpenBao".
+#
+#   systemctl start openbao-unseal     unseal now
+#   journalctl -u openbao-unseal       what it did
+[Unit]
+Description=server-edge: unseal the shared OpenBao if it's sealed
+Documentation=https://github.com/sanath-upadhya/server-edge#openbao
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/server-edge/scripts/openbao-unseal.sh
+TimeoutStartSec=1min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

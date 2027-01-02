@@ -1,0 +1,31 @@
+# Nightly snapshot of the shared OpenBao: runs scripts/openbao-snapshot.sh, which keeps the last 7
+# in /var/lib/server-edge-openbao/snapshots and, if set up, copies each one off the server.
+# Started by openbao-snapshot.timer; see the README, "OpenBao".
+#
+#   systemctl start openbao-snapshot     take one now
+#   journalctl -u openbao-snapshot       what it did
+[Unit]
+Description=server-edge: snapshot the shared OpenBao
+Documentation=https://github.com/sanath-upadhya/server-edge#openbao
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# Optional settings: OPENBAO_BACKUP_REMOTE, OPENBAO_BACKUP_PING_URL (see the script).
+EnvironmentFile=-/etc/server-edge/openbao/backup.env
+ExecStart=/opt/server-edge/scripts/openbao-snapshot.sh
+# /var/lib/server-edge-openbao, where snapshots are kept; root only.
+StateDirectory=server-edge-openbao
+StateDirectoryMode=0700
+TimeoutStartSec=10min
+Nice=10
+NoNewPrivileges=yes
+# Not ProtectSystem=strict: with OPENBAO_BACKUP_REMOTE set it runs rclone through docker, which
+# needs the Docker socket.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
